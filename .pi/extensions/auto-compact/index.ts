@@ -112,7 +112,12 @@ export default async function (pi: ExtensionAPI) {
         },
         onError: (error) => {
           compactInFlight = false;
-          ctx.ui.notify(`Auto-compact failed: ${error.message}`, "warning");
+          // A user abort surfaces as an error; report it as a cancellation, not a failure.
+          if (/cancel/i.test(error.message)) {
+            ctx.ui.notify("Auto-compact cancelled.", "info");
+          } else {
+            ctx.ui.notify(`Auto-compact failed: ${error.message}`, "warning");
+          }
         },
       });
     } catch (error) {
