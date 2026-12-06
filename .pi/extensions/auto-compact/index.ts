@@ -39,14 +39,18 @@ const DEFAULTS: AutoCompactConfig = {
   minIntervalMinutes: 10,
 };
 
+/** Read the raw config file, or an empty object when missing/invalid. */
+function readRawConfig(): Record<string, unknown> {
+  try {
+    return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
 /** Read optional overrides from the config file, validating field by field. */
 function readConfig(): AutoCompactConfig {
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>;
-  } catch {
-    return { ...DEFAULTS };
-  }
+  const parsed = readRawConfig();
 
   const num = (value: unknown, fallback: number, min: number) =>
     typeof value === "number" && Number.isFinite(value) && value >= min ? value : fallback;
@@ -60,14 +64,8 @@ function readConfig(): AutoCompactConfig {
 
 /** Merge a patch into the config file, preserving unknown keys. */
 function updateConfig(patch: Partial<AutoCompactConfig>): void {
-  let raw: Record<string, unknown> = {};
-  try {
-    raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>;
-  } catch {
-    // Missing or invalid file: start fresh.
-  }
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...raw, ...patch }, null, 2) + "\n");
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...readRawConfig(), ...patch }, null, 2) + "\n");
 }
 
 /**
@@ -91,6 +89,7 @@ export default async function (pi: ExtensionAPI) {
   /** When the last compaction of any source finished; 0 = none this session. */
   let lastCompactAt = 0;
   let compactInFlight = false;
+  let compactWatchdog: ReturnType<typeof setTimeout> | undefined;
 
   // Any compaction — ours, manual /compact, or Pi's built-in — refreshes the cooldown.
   // Failures count too: retrying a just-failed compaction would only loop.
@@ -102,17 +101,34 @@ export default async function (pi: ExtensionAPI) {
   pi.on("session_compact_failed", noteCompaction);
 
   function triggerCompact(ctx: ExtensionContext, reason: string, tokens: number) {
+    // Cancel the previous watchdog so it cannot clear a newer in-flight flag.
+    clearTimeout(compactWatchdog);
     compactInFlight = true;
     ctx.ui.notify(`Auto-compact: ${reason} (${fmtTokens(tokens)}) — compacting…`, "info");
-    ctx.compact({
-      onComplete: () => {
-        compactInFlight = false;
-      },
-      onError: (error) => {
-        compactInFlight = false;
-        ctx.ui.notify(`Auto-compact failed: ${error.message}`, "warning");
-      },
-    });
+    try {
+      ctx.compact({
+        onComplete: () => {
+          compactInFlight = false;
+        },
+        onError: (error) => {
+          compactInFlight = false;
+          ctx.ui.notify(`Auto-compact failed: ${error.message}`, "warning");
+        },
+      });
+    } catch (error) {
+      // A stale ctx throws synchronously, before any callback or event could fire.
+      compactInFlight = false;
+      ctx.ui.notify(`Auto-compact failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      return;
+    }
+    // Watchdog: if neither a compaction event nor a callback ever arrives (e.g. the
+    // session was replaced mid-compaction), the flag would silently disable this
+    // extension for the rest of the session. Real compactions finish well within this.
+    // unref() so the timer never keeps the process alive (print mode would hang).
+    compactWatchdog = setTimeout(() => {
+      compactInFlight = false;
+    }, 5 * 60_000);
+    compactWatchdog.unref();
   }
 
   pi.on("agent_settled", (event, ctx) => {
