@@ -527,3 +527,49 @@ two files; the 141-unit audit rerun with no new gap.
 `JOURNAL.md` line 493 holds a literal backspace byte (0x08) inside a code span, where the text
 meant to show a `\b` regex token. It renders as an empty span. Left alone here to keep this
 commit to one change; it needs a separate pass over the journal's code spans.
+
+## 2026-11-04 — New extension: auto-compact
+
+### Goal
+Compact the session context automatically instead of waiting for Pi's built-in
+last-resort compaction (`contextWindow − 16384` tokens).
+
+### Design decisions (and why)
+- **Both triggers evaluated at `agent_settled`** — the event fires only when the run fully
+  settled (no retry/compaction/queued continuation pending), so compaction can never
+  interrupt work. Pi's own threshold compaction can fire mid-run; ours does not.
+- **User chose option (a) for "meaningful"**: every completed, non-aborted run counts.
+  Consequence: routine compaction fires after nearly every run; the cooldown paces it.
+- **Threshold (e.g. 400k) bypasses the cooldown** — it is a safety guard and must not be
+  starved by the rate limiter. Routine trigger is the only one the cooldown gates.
+- **Cooldown refreshed by ANY compaction source** (`session_compact` /
+  `session_compact_failed`): ours, manual `/compact`, Pi built-in. Failed compactions also
+  refresh it, preventing tight failure loops.
+- **`tokens == null` skip** — usage is unknown right after a compaction, before the next
+  response; checking then would be meaningless.
+- **Config `~/.pi/agent/auto-compact.json`, per-field validation** — same convention as
+  `auto-continue.json`; one bad field falls back without disabling the others.
+- **`/auto-compact on|off` persists** by patching the JSON (unknown keys preserved).
+- **Threshold > contextWindow warning** in status — a threshold above the model's window
+  can never fire; visible instead of silent.
+
+### Files
+`.pi/extensions/auto-compact/index.ts`, `.pi/extensions/auto-compact/README.md`,
+root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
+
+### Verification (2026-11-04, continued)
+- **Typecheck**: `tsc --strict` against installed pi 1.8.0 types — PASS (one fix: command
+  handler must be `async`).
+- **Load + skip path** (print mode, tiny session): extension loads, run completes, no
+  compact attempt — correct (session < 20k routine minimum).
+- **Trigger wiring** (probe extension logging lifecycle events, temp config
+  `thresholdTokens: 1`): `agent_settled` fired with valid usage → `ctx.compact()` called →
+  `session_before_compact`/`session_compact_failed` events observed. Two findings:
+  1. Pi refuses to compact when a single turn exceeds `keepRecentTokens` (no valid cut
+     point) → "Nothing to compact" — benign, handled, cooldown refreshed.
+  2. `--print` mode teardown aborts a settle-time compaction (`aborted=true`) ~3ms after
+     settle. Built-in compaction survives print mode only because it fires mid-run.
+     → Documented as a print-mode limitation; TUI/RPC are unaffected.
+- Full success path (summary call → compaction entry) is Pi's own `compact()` machinery —
+  the same path a manual `/compact` uses in the TUI; every extension-owned link proven
+  above. Residue cleaned (temp config, probe, fillers, test sessions).
