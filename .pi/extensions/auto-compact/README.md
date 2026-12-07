@@ -11,7 +11,7 @@ no retry, compaction, or queued continuation is pending. Compaction never interr
 | Trigger | Fires when | Cooldown |
 | --- | --- | --- |
 | 🔴 **Threshold** | context tokens ≥ `thresholdTokens` (e.g. 400,000) | bypasses it |
-| 🟡 **Meaningful run** | a run completed without being aborted (option a: *every* completed run counts) — and context ≥ 20k tokens (below Pi's `keepRecentTokens` tail there is nothing to summarize) | must have elapsed |
+| 🟡 **Meaningful run** | a run completed without being aborted (option a: *every* completed run counts) — and context ≥ 96k tokens (well above Pi's ~20k `keepRecentTokens` tail, so there is substantial material to summarize) | must have elapsed |
 
 A **cooldown** (`minIntervalMinutes`) prevents too-frequent compactions. It is refreshed by
 *any* compaction — this extension, a manual `/compact`, or Pi's built-in threshold/overflow
@@ -28,7 +28,7 @@ agent_settled ──► aborted / in flight / pending messages? ──yes──�
         tokens ≥ threshold? ──yes──► compact 🔴 (bypasses cooldown)
                      │no
                      ▼
-        tokens ≥ 20k and cooldown elapsed? ──yes──► compact 🟡 (routine)
+        tokens ≥ 96k and cooldown elapsed? ──yes──► compact 🟡 (routine)
                      │no
                      ▼
                     skip
@@ -73,7 +73,8 @@ that case the threshold can never trigger and only the routine trigger fires.
   sessions (TUI/RPC), where the process stays alive and compaction completes normally.
 - Compaction summarizes context, so frequent routine compactions trade detail for leanness.
   Raise `minIntervalMinutes` (or use `/auto-compact off`) if you want more retention.
-- Routine compaction skips contexts under 20k tokens (Pi's `keepRecentTokens` default):
-  everything would be kept as "recent" anyway, so there is nothing to summarize.
+- Routine compaction skips contexts under 96k tokens (well above Pi's ~20k
+  `keepRecentTokens` tail): routine cleanup only pays off when there is substantial
+  material beyond the kept tail.
 - Pi's built-in compaction (at `contextWindow − 16384` tokens) remains active as the last
   line of defense; this extension works *earlier* and at natural run boundaries.

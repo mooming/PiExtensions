@@ -584,3 +584,15 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - **Round 3**: clean — unanimous pass (Goal Inspector / Architect / Validator / Joker).
 - Also fixed: first commit had a mangled auto-detected git identity; amended to the
   repo's author and set repo-local `user.name`/`user.email`.
+
+### Routine 최소 토큰 20k → 96k (2026-11-05) — 사용자 요청
+- `ROUTINE_MIN_TOKENS` 기본값을 96k로 상향: routine 정리는 "요약할 만큼 충분한" 큰
+  세션에서만 동작. threshold 트리거는 영향 없음. index.ts 문서 + README 3곳 동기 수정.
+- 검증: `tsc --strict` 통과. 23.8k·90.7k 세션 모두 스킵 (구 코드 20k였다면 발동했을
+  구간 → 상수 실적용 증명). 발동 배선은 1라운드 probe로 이미 증명됨.
+- 관찰: 테스트 모델(128k 창)의 실질 overflow 라인은 ~99k. 96k+ 밴드가 좁아 fire-side
+  직접 관측은 불가 — overflow의 성공/실패 모두 쿨다운을 갱신해 settle 시점 routine을
+  억제하는 것을 라이브로 확인 (소스 간 중복 방지, 설계대로). 128k 창 모델에서는 routine
+  트리거가 [96k, ~99k)에서만 발동; 큰 창(200k+) 모델에서 본래 의미대로 동작.
+- 부수 발견: 단일 메시지가 keepRecentTokens(20k)를 초과하면 compaction 자체가 불가능
+  (Pi 한계, "Nothing to compact") — 확장이 제어할 영역 아님.

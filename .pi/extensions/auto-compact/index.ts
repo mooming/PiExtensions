@@ -14,8 +14,8 @@ import * as path from "path";
  *    A safety guard: fires immediately, bypassing the cooldown.
  * 2. Meaningful-run trigger — every completed, non-aborted run counts as meaningful.
  *    A proactive cleanup: fires when the cooldown has elapsed and the context is large
- *    enough for compaction to be meaningful (Pi keeps the most recent ~20k tokens
- *    regardless, so smaller contexts have nothing to summarize).
+ *    enough to be worth summarizing (well above Pi's ~20k "keep recent" tail, so
+ *    routine cleanup only runs on substantial contexts).
  *
  * A cooldown prevents too-frequent compactions. It applies to the routine trigger and is
  * refreshed by ANY compaction (this extension, manual /compact, or Pi's built-in
@@ -69,12 +69,12 @@ function updateConfig(patch: Partial<AutoCompactConfig>): void {
 }
 
 /**
- * Below this many tokens a routine compaction is pointless: the whole context fits in
- * Pi's "keep recent" tail (default `keepRecentTokens: 20000`), so there is nothing left
- * to summarize and `compact()` would fail with "Nothing to compact (session too small)".
- * The threshold trigger is unaffected — at e.g. 400k this never applies.
+ * Below this many tokens a routine compaction is skipped: Pi keeps the most recent
+ * ~20k tokens verbatim (`keepRecentTokens` default 20000), so summarization only pays
+ * off with substantial material beyond that tail. 96k keeps routine cleanup to large
+ * sessions; the threshold trigger is unaffected — at e.g. 400k this never applies.
  */
-const ROUTINE_MIN_TOKENS = 20_000;
+const ROUTINE_MIN_TOKENS = 96_000;
 
 const fmtTokens = (tokens: number) => `${Math.round(tokens).toLocaleString("en-US")} tokens`;
 
