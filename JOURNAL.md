@@ -573,3 +573,14 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - Full success path (summary call → compaction entry) is Pi's own `compact()` machinery —
   the same path a manual `/compact` uses in the TUI; every extension-owned link proven
   above. Residue cleaned (temp config, probe, fillers, test sessions).
+
+### PR review loop (2026-11-04) — PR #2
+- **Round 1**: Validator — stuck `compactInFlight` (stale-ctx sync throw / swallowed
+  events) → try/catch + 5-min watchdog. Architect — deduped config read (`readRawConfig`).
+  First watchdog attempt **hung print mode** (pending timer keeps the event loop alive) —
+  fixed with `.unref()`; verified live (`process exiting` 3ms after settle again).
+- **Round 2**: Validator — user abort reaches `onError` as "Compaction cancelled";
+  reporting it as a failure was misleading → info "Auto-compact cancelled."
+- **Round 3**: clean — unanimous pass (Goal Inspector / Architect / Validator / Joker).
+- Also fixed: first commit had a mangled auto-detected git identity; amended to the
+  repo's author and set repo-local `user.name`/`user.email`.
