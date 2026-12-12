@@ -10,7 +10,7 @@ no retry, compaction, or queued continuation is pending. Compaction never interr
 
 | Trigger | Fires when | Cooldown |
 | --- | --- | --- |
-| 🔴 **Threshold** | context tokens ≥ `thresholdTokens` (e.g. 400,000) | bypasses it — unless the last compaction failed, in which case it backs off until the cooldown elapses (Pi's built-in overflow compaction remains the emergency net) |
+| 🔴 **Threshold** | context tokens ≥ `thresholdTokens` (e.g. 400,000) | bypasses it — unless the last compaction failed or was cancelled, in which case it backs off until the cooldown elapses (Pi's built-in overflow compaction remains the emergency net) |
 | 🟡 **Routine** | a run completed without being aborted (option a: *every* completed run counts) — and context ≥ 96k tokens (well above Pi's ~20k `keepRecentTokens` tail, so there is substantial material to summarize) | must have elapsed |
 
 Set `routineEnabled: false` in the config to keep only the threshold guard.
@@ -27,7 +27,7 @@ agent_settled ──► aborted / in flight / pending messages? ──yes──�
         usage unknown (tokens == null)? ──yes──► skip
                      │no
                      ▼
-        tokens ≥ threshold? ──yes──► compact 🔴 (bypasses cooldown unless last compaction failed)
+        tokens ≥ threshold? ──yes──► compact 🔴 (bypasses cooldown unless last compaction failed or was cancelled)
                      │no
                      ▼
         tokens ≥ 96k and cooldown elapsed? ──yes──► compact 🟡 (routine)

@@ -647,3 +647,14 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - 부수 동기화 (셀프 리뷰에서 선제 파악): README unparsable 문단에 .bak 기재, PLAN Risks 행에
   96k 최소치 반영.
 - 검증: `tsc --strict` 통과 (0 errors).
+
+### PR review loop (2026-12-09) — Round 4, nit만 3건
+- 라운드 3의 4개 수정 전부 올바름 확인. 신규 발견 5건 → 중복 제거 **3건, 전부 nit**
+  (Validator 0건). 추세 10 → 8 → 4 → 3.
+  1. [nit] 문구 정밀화: threshold 백오프가 "failed"뿐 아니라 "cancelled"에도 적용됨을
+     확장 README 트리거 표·플로우차트·루트 README·index.ts 헤더 4곳에 명시.
+  2. [nit] `lastCompactBlockReason`을 `"failed" | "cancelled" | null` 리터럴 유니언으로
+     타입 강화 (오타를 컴파일 에러로 전환).
+  3. [nit] PLAN 의사코드가 옛 변수명 lastCompactFailed 참조 + 명령 설명에 상태 항목 누락 →
+     동기화.
+- 검증: `tsc --strict` 통과 (0 errors).

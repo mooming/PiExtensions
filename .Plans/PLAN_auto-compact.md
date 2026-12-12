@@ -18,7 +18,7 @@ skip if: !enabled || event.aborted || compactInFlight || hasPendingMessages()
 skip if: usage == null || usage.tokens == null
 thresholdHit    = tokens >= thresholdTokens
 cooldownElapsed = now - lastCompactAt >= minIntervalMinutes * 60_000
-thresholdHit && (!lastCompactFailed || cooldownElapsed) → compact (🔴 bypasses cooldown unless last compaction failed)
+thresholdHit && (!lastCompactBlockReason || cooldownElapsed) → compact (🔴 bypasses cooldown unless last compaction failed or cancelled)
 else routineEnabled && cooldownElapsed && tokens >= 96_000 → compact (🟡 routine, after completed run)
 else                                        → skip
 ```
@@ -42,7 +42,7 @@ Defaults: enabled=true, thresholdTokens=400000, minIntervalMinutes=10 (0 = no ra
 routineEnabled=true.
 
 ## Command — `/auto-compact`
-- bare → status line: enabled, tokens vs threshold, cooldown remaining, warning if threshold > contextWindow
+- bare → status line: enabled, tokens vs threshold, routine minimum (or off), cooldown remaining, threshold backoff/retry after a failed or cancelled compaction, warning if threshold > contextWindow
 - `on` / `off` → toggle + persist (preserves unknown config keys)
 
 ## Files

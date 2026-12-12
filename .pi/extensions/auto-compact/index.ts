@@ -12,9 +12,9 @@ import * as path from "path";
  *
  * 1. Threshold trigger — context tokens reached `thresholdTokens` (e.g. 400k).
  *    A safety guard: fires immediately, bypassing the cooldown — unless the most recent
- *    compaction failed, in which case it backs off until the cooldown elapses (retrying
- *    every settled run would only spam warnings; Pi's built-in overflow compaction
- *    remains the emergency net).
+ *    compaction failed or was cancelled, in which case it backs off until the cooldown
+ *    elapses (retrying every settled run would only spam warnings; Pi's built-in
+ *    overflow compaction remains the emergency net).
  * 2. Meaningful-run trigger — every completed, non-aborted run counts as meaningful
  *    (disable with `routineEnabled: false` for threshold-only behavior).
  *    A proactive cleanup: fires when the cooldown has elapsed and the context is large
@@ -127,7 +127,7 @@ export default async function (pi: ExtensionAPI) {
   let lastCompactAt = 0;
   /** Why the most recent compaction attempt (any source) did not succeed — "failed" or
    *  "cancelled" — or null when it succeeded; backs off the threshold trigger too. */
-  let lastCompactBlockReason: string | null = null;
+  let lastCompactBlockReason: "failed" | "cancelled" | null = null;
   let compactInFlight = false;
   let compactWatchdog: ReturnType<typeof setTimeout> | undefined;
   /** Bumped on every triggerCompact, so a stale attempt can never clear a newer in-flight flag. */
@@ -135,7 +135,7 @@ export default async function (pi: ExtensionAPI) {
 
   // Any compaction — ours, manual /compact, or Pi's built-in — refreshes the cooldown.
   // Failures count too: retrying a just-failed compaction would only loop.
-  const noteCompaction = (blockReason: string | null) => {
+  const noteCompaction = (blockReason: "failed" | "cancelled" | null) => {
     lastCompactAt = Date.now();
     lastCompactBlockReason = blockReason;
     compactInFlight = false;
