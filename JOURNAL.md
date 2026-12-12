@@ -619,3 +619,17 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
   noteCompaction은 무조건 플래그를 해제 — Pi가 compaction을 직렬화하는 전제 하에
   최악의 경우도 중복 compact() 시도 한 번. 콜백 경로는 generation으로 완전 차단됨.
 - 검증: `tsc --strict` 통과 (0 errors). 라운드 2 리뷰는 다음 커밋 후 실행.
+
+### PR review loop (2026-12-09) — Round 2, fix 검증 + 신규 패스
+- 라운드 1의 8개 코드/문서 수정 전부 올바르게 적용됨을 4개 리뷰어가 확인.
+- 신규 발견 9건 (major 0): **8건 수용·수정, 1건(info) 설계상 수용**.
+  1. [minor·버그] 설정 파일이 JSON `null`/배열이면 `readConfig`가 TypeError로 크래시 —
+     `loadRawConfig`가 non-object를 파싱 실패로 분류하도록 수정.
+  2. [nit] `settle()`이 watchdog을 정리하지 않음 — `clearTimeout` 추가로 수명 대칭화.
+  3. [minor] 상태 출력에 실패 백오프 미표시 — "threshold: backed off..." 라인 추가.
+  4. [minor] 파싱 불가 설정을 토글로 덮어쓸 때 백업 없음 — `auto-compact.json.bak` 사본 생성.
+  5-8. [문서] PLAN 의사코드 조건 2곳·config 예시 routineEnabled 누락·크기 추정(~150→~250),
+       루트 README 쿨다운 예외 명시, 확장 README 상태 항목에 backoff 추가.
+  9. [info] `noteCompaction`의 무조건 플래그 해제 — 세션 이벤트에 generation 정보가 없어
+     검사 불가능. 라운드 1 JOURNAL에 문서화된 잔여 위험 그대로. 코드 변경 없음.
+- 검증: `tsc --strict` 통과, JSON null 파싱 분류 로직 node 스모크 테스트 통과.

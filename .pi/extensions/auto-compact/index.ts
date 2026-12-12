@@ -53,14 +53,21 @@ const DEFAULTS: AutoCompactConfig = {
  * file instead of silently falling back to defaults.
  */
 function loadRawConfig(): { data: Record<string, unknown>; parseError: string | null } {
+  let data: unknown;
   try {
-    return { data: JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>, parseError: null };
+    data = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { data: {}, parseError: null };
     }
     return { data: {}, parseError: error instanceof Error ? error.message : String(error) };
   }
+  // A valid JSON document that is not an object (null, array, string) would crash the
+  // field accesses below — treat it as an unparsable config.
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return { data: {}, parseError: "config is not a JSON object" };
+  }
+  return { data: data as Record<string, unknown>, parseError: null };
 }
 
 /** Read optional overrides from the config file, validating field by field. */
@@ -86,6 +93,14 @@ function readConfig(): AutoCompactConfig {
 function updateConfig(patch: Partial<AutoCompactConfig>): string | null {
   const { data, parseError } = loadRawConfig();
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  if (parseError) {
+    // Preserve the unreadable file before overwriting it, so the user loses nothing.
+    try {
+      fs.copyFileSync(CONFIG_PATH, CONFIG_PATH + ".bak");
+    } catch {
+      // Best effort: if even the backup fails, the rewrite warning still fires.
+    }
+  }
   fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...data, ...patch }, null, 2) + "\n");
   return parseError;
 }
@@ -147,6 +162,7 @@ export default async function (pi: ExtensionAPI) {
     // started) from clearing the newer in-flight flag.
     const settle = (message?: string, type: "info" | "warning" = "info") => {
       if (generation !== compactGeneration) return;
+      clearTimeout(compactWatchdog);
       compactInFlight = false;
       if (message) ctx.ui.notify(message, type);
     };
@@ -238,13 +254,17 @@ export default async function (pi: ExtensionAPI) {
         : "routine: off";
       const cooldown = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes);
       const cooldownText = cooldown > 0 ? `cooldown: ${cooldown} min remaining` : "cooldown: ready";
+      const backoffText =
+        config.enabled && lastCompactFailed
+          ? "threshold: backed off until cooldown elapses (last compaction failed)"
+          : undefined;
       const windowWarning =
         usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow
           ? `⚠️ threshold exceeds the ${fmtTokens(usage.contextWindow)} context window — it will never trigger`
           : undefined;
 
       ctx.ui.notify(
-        [`Auto-compact: ${state} — ${status}`, routineText, cooldownText, windowWarning]
+        [`Auto-compact: ${state} — ${status}`, routineText, cooldownText, backoffText, windowWarning]
           .filter((line) => line !== undefined)
           .join("\n"),
         config.enabled ? "info" : "warning",

@@ -18,8 +18,8 @@ skip if: !enabled || event.aborted || compactInFlight || hasPendingMessages()
 skip if: usage == null || usage.tokens == null
 thresholdHit    = tokens >= thresholdTokens
 cooldownElapsed = now - lastCompactAt >= minIntervalMinutes * 60_000
-thresholdHit                                → compact (🔴 bypasses cooldown)
-else cooldownElapsed && tokens >= 96_000   → compact (🟡 routine, after completed run)
+thresholdHit && (!lastCompactFailed || cooldownElapsed) → compact (🔴 bypasses cooldown unless last compaction failed)
+else routineEnabled && cooldownElapsed && tokens >= 96_000 → compact (🟡 routine, after completed run)
 else                                        → skip
 ```
 
@@ -36,16 +36,17 @@ refresh the cooldown (prevents tight failure loops). `compactInFlight` set befor
 
 ## Config — `~/.pi/agent/auto-compact.json` (per-field validation, like auto-continue)
 ```json
-{ "enabled": true, "thresholdTokens": 400000, "minIntervalMinutes": 10 }
+{ "enabled": true, "thresholdTokens": 400000, "minIntervalMinutes": 10, "routineEnabled": true }
 ```
-Defaults: enabled=true, thresholdTokens=400000, minIntervalMinutes=10 (0 = no rate limit).
+Defaults: enabled=true, thresholdTokens=400000, minIntervalMinutes=10 (0 = no rate limit),
+routineEnabled=true.
 
 ## Command — `/auto-compact`
 - bare → status line: enabled, tokens vs threshold, cooldown remaining, warning if threshold > contextWindow
 - `on` / `off` → toggle + persist (preserves unknown config keys)
 
 ## Files
-- `.pi/extensions/auto-compact/index.ts` — implementation (~150 lines)
+- `.pi/extensions/auto-compact/index.ts` — implementation (~250 lines)
 - `.pi/extensions/auto-compact/README.md` — features, config, trigger table, install
 - `README.md` (root) — add to extension list
 - `JOURNAL.md` — decision log entry

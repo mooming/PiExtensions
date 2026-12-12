@@ -60,7 +60,7 @@ falls back independently):
 ## Command
 
 ```
-/auto-compact          status: enabled?, usage vs threshold, routine minimum, cooldown, window warning
+/auto-compact          status: enabled?, usage vs threshold, routine minimum, cooldown, backoff, window warning
 /auto-compact on       enable and persist
 /auto-compact off      disable and persist
 ```
