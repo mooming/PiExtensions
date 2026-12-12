@@ -527,3 +527,141 @@ two files; the 141-unit audit rerun with no new gap.
 `JOURNAL.md` line 493 holds a literal backspace byte (0x08) inside a code span, where the text
 meant to show a `\b` regex token. It renders as an empty span. Left alone here to keep this
 commit to one change; it needs a separate pass over the journal's code spans.
+
+## 2026-11-04 — New extension: auto-compact
+
+### Goal
+Compact the session context automatically instead of waiting for Pi's built-in
+last-resort compaction (`contextWindow − 16384` tokens).
+
+### Design decisions (and why)
+- **Both triggers evaluated at `agent_settled`** — the event fires only when the run fully
+  settled (no retry/compaction/queued continuation pending), so compaction can never
+  interrupt work. Pi's own threshold compaction can fire mid-run; ours does not.
+- **User chose option (a) for "meaningful"**: every completed, non-aborted run counts.
+  Consequence: routine compaction fires after nearly every run; the cooldown paces it.
+- **Threshold (e.g. 400k) bypasses the cooldown** — it is a safety guard and must not be
+  starved by the rate limiter. Routine trigger is the only one the cooldown gates.
+- **Cooldown refreshed by ANY compaction source** (`session_compact` /
+  `session_compact_failed`): ours, manual `/compact`, Pi built-in. Failed compactions also
+  refresh it, preventing tight failure loops.
+- **`tokens == null` skip** — usage is unknown right after a compaction, before the next
+  response; checking then would be meaningless.
+- **Config `~/.pi/agent/auto-compact.json`, per-field validation** — same convention as
+  `auto-continue.json`; one bad field falls back without disabling the others.
+- **`/auto-compact on|off` persists** by patching the JSON (unknown keys preserved).
+- **Threshold > contextWindow warning** in status — a threshold above the model's window
+  can never fire; visible instead of silent.
+
+### Files
+`.pi/extensions/auto-compact/index.ts`, `.pi/extensions/auto-compact/README.md`,
+root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
+
+### Verification (2026-11-04, continued)
+- **Typecheck**: `tsc --strict` against installed pi 1.8.0 types — PASS (one fix: command
+  handler must be `async`).
+- **Load + skip path** (print mode, tiny session): extension loads, run completes, no
+  compact attempt — correct (session < 20k routine minimum).
+- **Trigger wiring** (probe extension logging lifecycle events, temp config
+  `thresholdTokens: 1`): `agent_settled` fired with valid usage → `ctx.compact()` called →
+  `session_before_compact`/`session_compact_failed` events observed. Two findings:
+  1. Pi refuses to compact when a single turn exceeds `keepRecentTokens` (no valid cut
+     point) → "Nothing to compact" — benign, handled, cooldown refreshed.
+  2. `--print` mode teardown aborts a settle-time compaction (`aborted=true`) ~3ms after
+     settle. Built-in compaction survives print mode only because it fires mid-run.
+     → Documented as a print-mode limitation; TUI/RPC are unaffected.
+- Full success path (summary call → compaction entry) is Pi's own `compact()` machinery —
+  the same path a manual `/compact` uses in the TUI; every extension-owned link proven
+  above. Residue cleaned (temp config, probe, fillers, test sessions).
+
+### PR review loop (2026-11-04) — PR #2
+- **Round 1**: Validator — stuck `compactInFlight` (stale-ctx sync throw / swallowed
+  events) → try/catch + 5-min watchdog. Architect — deduped config read (`readRawConfig`).
+  First watchdog attempt **hung print mode** (pending timer keeps the event loop alive) —
+  fixed with `.unref()`; verified live (`process exiting` 3ms after settle again).
+- **Round 2**: Validator — user abort reaches `onError` as "Compaction cancelled";
+  reporting it as a failure was misleading → info "Auto-compact cancelled."
+- **Round 3**: clean — unanimous pass (Goal Inspector / Architect / Validator / Joker).
+- Also fixed: first commit had a mangled auto-detected git identity; amended to the
+  repo's author and set repo-local `user.name`/`user.email`.
+
+### Routine 최소 토큰 20k → 96k (2026-11-05) — 사용자 요청
+- `ROUTINE_MIN_TOKENS` 기본값을 96k로 상향: routine 정리는 "요약할 만큼 충분한" 큰
+  세션에서만 동작. threshold 트리거는 영향 없음. index.ts 문서 + README 3곳 동기 수정.
+- 검증: `tsc --strict` 통과. 23.8k·90.7k 세션 모두 스킵 (구 코드 20k였다면 발동했을
+  구간 → 상수 실적용 증명). 발동 배선은 1라운드 probe로 이미 증명됨.
+- 관찰: 테스트 모델(128k 창)의 실질 overflow 라인은 ~99k. 96k+ 밴드가 좁아 fire-side
+  직접 관측은 불가 — overflow의 성공/실패 모두 쿨다운을 갱신해 settle 시점 routine을
+  억제하는 것을 라이브로 확인 (소스 간 중복 방지, 설계대로). 128k 창 모델에서는 routine
+  트리거가 [96k, ~99k)에서만 발동; 큰 창(200k+) 모델에서 본래 의미대로 동작.
+- 부수 발견: 단일 메시지가 keepRecentTokens(20k)를 초과하면 compaction 자체가 불가능
+  (Pi 한계, "Nothing to compact") — 확장이 제어할 영역 아님.
+
+### PR review loop (2026-12-09) — Round 1, four-role subagent review
+- Goal Inspector / Architect / Validator / Joker를 병렬 실행 → 13건 발견, 중복 제거 후
+  **10건을 PR #2에 인라인 코멘트로 게시** (review 6271245072). 전건 자체 검토 후 수용.
+- **코드 수정 (index.ts)**:
+  1. Generation counter + `settle()` 헬퍼 — 이전 compaction의 콜백이 새 in-flight 플래그를
+     지우는 경쟁 제거, 4개 경로의 중복 정리/알림 로직 단일화.
+  2. 취소 판별 `/cancel/i` → `/^compaction cancelled$/i` — Pi 소스(agent-session.js:2400)에서
+     실제 메시지가 정확히 "Compaction cancelled"임을 확인.
+  3. Threshold 트리거 실패 백오프 — 마지막 compaction이 실패했으면 쿨다운 경과까지 대기
+     (지속 실패 시 매 실행마다 경고 토스트가 뜨는 스팸 루프 차단).
+  4. `routineEnabled` (기본 true) — threshold만 유지하고 routine을 끄는 탈출구 추가.
+  5. `loadRawConfig()`가 ENOENT와 파싱 실패를 구분; 파싱 실패 시 session_start에서 1회 경고.
+  6. `updateConfig`가 파싱 실패 사실을 반환 → 토글 시 "defaults로 재작성" 경고.
+  7. 토글 순서 변경: 파일 쓰기 성공 후에만 인메모리 config 변경 (쓰기 실패 시 불일치 방지).
+  8. `/auto-compact` 상태에 `routine ≥ 96,000 tokens` (또는 `routine: off`) 표시 + 쿨다운
+     표기 형식 통일 ("cooldown: N min remaining" / "cooldown: ready").
+- **문서 동기화**: PLAN 20_000→96_000 (코드·README·JOURNAL과 불일치였던 유일한 파일),
+  루트 README에 "≥ 96k tokens" 명시, 확장 README에 routineEnabled·백오프·상태 출력 반영.
+- 잔여 위험 (문서화): session_compact(_failed) 이벤트에는 generation 정보가 없어
+  noteCompaction은 무조건 플래그를 해제 — Pi가 compaction을 직렬화하는 전제 하에
+  최악의 경우도 중복 compact() 시도 한 번. 콜백 경로는 generation으로 완전 차단됨.
+- 검증: `tsc --strict` 통과 (0 errors). 라운드 2 리뷰는 다음 커밋 후 실행.
+
+### PR review loop (2026-12-09) — Round 2, fix 검증 + 신규 패스
+- 라운드 1의 8개 코드/문서 수정 전부 올바르게 적용됨을 4개 리뷰어가 확인.
+- 신규 발견 9건 (major 0): **8건 수용·수정, 1건(info) 설계상 수용**.
+  1. [minor·버그] 설정 파일이 JSON `null`/배열이면 `readConfig`가 TypeError로 크래시 —
+     `loadRawConfig`가 non-object를 파싱 실패로 분류하도록 수정.
+  2. [nit] `settle()`이 watchdog을 정리하지 않음 — `clearTimeout` 추가로 수명 대칭화.
+  3. [minor] 상태 출력에 실패 백오프 미표시 — "threshold: backed off..." 라인 추가.
+  4. [minor] 파싱 불가 설정을 토글로 덮어쓸 때 백업 없음 — `auto-compact.json.bak` 사본 생성.
+  5-8. [문서] PLAN 의사코드 조건 2곳·config 예시 routineEnabled 누락·크기 추정(~150→~250),
+       루트 README 쿨다운 예외 명시, 확장 README 상태 항목에 backoff 추가.
+  9. [info] `noteCompaction`의 무조건 플래그 해제 — 세션 이벤트에 generation 정보가 없어
+     검사 불가능. 라운드 1 JOURNAL에 문서화된 잔여 위험 그대로. 코드 변경 없음.
+- 검증: `tsc --strict` 통과, JSON null 파싱 분류 로직 node 스모크 테스트 통과.
+
+### PR review loop (2026-12-09) — Round 3, 수렴 확인
+- 라운드 2의 8개 수정 전부 올바름을 확인. 신규 발견 **4건** (minor 1, nit 2, info 1) —
+  10 → 8 → 4로 감소. Architect는 0건.
+  1. [minor] 백오프 상태 라인이 쿨다운 경과 후에도 남아 "cooldown: ready"와 모순 →
+     `lastCompactFailed: boolean`을 `lastCompactBlockReason: string | null`로 교체.
+     쿨다운 중이면 "backed off while the cooldown runs", 경과했으면 "retrying on next run".
+  2. [info] 사용자가 취소한 compaction이 "failed"로 기록됨 → 보수적 백오프 동작은 유지하되
+     `event.aborted`로 원인을 구분 ("cancelled" vs "failed")해 상태 문구가 정확해짐.
+  3. [nit] 토글 재작성 경고에 .bak 백업 미표기 → "(old file kept as auto-compact.json.bak)" 추가.
+  4. [nit] README 플로우차트의 threshold 분기가 무조건적 쿨다운 bypass로 표시 → 예외 명시.
+- 부수 동기화 (셀프 리뷰에서 선제 파악): README unparsable 문단에 .bak 기재, PLAN Risks 행에
+  96k 최소치 반영.
+- 검증: `tsc --strict` 통과 (0 errors).
+
+### PR review loop (2026-12-09) — Round 4, nit만 3건
+- 라운드 3의 4개 수정 전부 올바름 확인. 신규 발견 5건 → 중복 제거 **3건, 전부 nit**
+  (Validator 0건). 추세 10 → 8 → 4 → 3.
+  1. [nit] 문구 정밀화: threshold 백오프가 "failed"뿐 아니라 "cancelled"에도 적용됨을
+     확장 README 트리거 표·플로우차트·루트 README·index.ts 헤더 4곳에 명시.
+  2. [nit] `lastCompactBlockReason`을 `"failed" | "cancelled" | null` 리터럴 유니언으로
+     타입 강화 (오타를 컴파일 에러로 전환).
+  3. [nit] PLAN 의사코드가 옛 변수명 lastCompactFailed 참조 + 명령 설명에 상태 항목 누락 →
+     동기화.
+- 검증: `tsc --strict` 통과 (0 errors).
+
+### PR review loop (2026-12-09) — Round 5, nit 1건
+- 라운드 4의 3개 수정 전부 올바름 확인. 신규 발견 **1건 (nit)** — Inspector·Architect·
+  Validator 모두 0건. 추세 10 → 8 → 4 → 3 → 1.
+- [nit] 쿨다운 경과 + threshold 미달 상태에서 "retrying on next run"이 코드가 보장하지
+  않는 동작을 약속 → "will retry once tokens reach the threshold"로 문구 정확화.
+- 검증: `tsc --strict` 통과 (0 errors). 라운드 6에서 0건 수렴 확인 예정.
