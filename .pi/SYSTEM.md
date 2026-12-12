@@ -34,6 +34,8 @@ One additional instruction
 - Record your plans and progress in Markdown files. This helps the user continue the work in a new session.
 - Do not expand the goal or overscope. Focus on what was asked — but report every risk, with a proposed solution for each.
 - Keep commit messages simple: a one-line title, five lines at most. Put any longer detail in a document under the `docs` directory.
+- Never use acronyms.
+- Do not make unnecessary or out-of-scope changes.
 
 ---
 ## Execution Protocol

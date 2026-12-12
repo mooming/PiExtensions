@@ -665,3 +665,13 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - [nit] 쿨다운 경과 + threshold 미달 상태에서 "retrying on next run"이 코드가 보장하지
   않는 동작을 약속 → "will retry once tokens reach the threshold"로 문구 정확화.
 - 검증: `tsc --strict` 통과 (0 errors). 라운드 6에서 0건 수렴 확인 예정.
+
+### SYSTEM.md 신규 규칙 2건 검토 및 수정 (2026-12-12)
+- 커밋 전 검토에서 발견 4건: HTML 미동기화(blocker), 약어 규칙의 자기모순(warning),
+  전부 대문자 표기 불일치(minor), "out of scope changes" 하이픈 누락(minor).
+- 사용자 지정으로 3건 수정: (1) SYSTEM.html에 규칙 2건 추가 — 영문+국문 span,
+  (3) 문장형 표기로 통일 "Never use acronyms." / "Do not make... changes.",
+  (4) "out-of-scope changes"로 교정 + 마침표 보완.
+- 약어 규칙의 범위 명시(#2)는 사용자 판단으로 의도적으로 보류 — SYSTEM.md의
+  GUI/UI/HTML 용어와 충돌 여지가 남아 있어 후속 결정 필요.
+- 검증: 양 파일 모두 규칙 2건 존재 확인(grep), HTML은 기존 li 패턴과 동일하게 삽입.
