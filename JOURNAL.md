@@ -658,3 +658,10 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
   3. [nit] PLAN 의사코드가 옛 변수명 lastCompactFailed 참조 + 명령 설명에 상태 항목 누락 →
      동기화.
 - 검증: `tsc --strict` 통과 (0 errors).
+
+### PR review loop (2026-12-09) — Round 5, nit 1건
+- 라운드 4의 3개 수정 전부 올바름 확인. 신규 발견 **1건 (nit)** — Inspector·Architect·
+  Validator 모두 0건. 추세 10 → 8 → 4 → 3 → 1.
+- [nit] 쿨다운 경과 + threshold 미달 상태에서 "retrying on next run"이 코드가 보장하지
+  않는 동작을 약속 → "will retry once tokens reach the threshold"로 문구 정확화.
+- 검증: `tsc --strict` 통과 (0 errors). 라운드 6에서 0건 수렴 확인 예정.

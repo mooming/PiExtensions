@@ -260,7 +260,7 @@ export default async function (pi: ExtensionAPI) {
         config.enabled && lastCompactBlockReason
           ? cooldown > 0
             ? `threshold: backed off while the cooldown runs (last compaction ${lastCompactBlockReason})`
-            : `threshold: retrying on next run (last compaction ${lastCompactBlockReason})`
+            : `threshold: will retry once tokens reach the threshold (last compaction ${lastCompactBlockReason})`
           : undefined;
       const windowWarning =
         usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow
