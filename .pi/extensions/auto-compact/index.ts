@@ -11,15 +11,20 @@ import * as path from "path";
  * retry, compaction, or queued continuation is pending:
  *
  * 1. Threshold trigger — context tokens reached `thresholdTokens` (e.g. 400k).
- *    A safety guard: fires immediately, bypassing the cooldown.
- * 2. Meaningful-run trigger — every completed, non-aborted run counts as meaningful.
+ *    A safety guard: fires immediately, bypassing the cooldown — unless the most recent
+ *    compaction failed, in which case it backs off until the cooldown elapses (retrying
+ *    every settled run would only spam warnings; Pi's built-in overflow compaction
+ *    remains the emergency net).
+ * 2. Meaningful-run trigger — every completed, non-aborted run counts as meaningful
+ *    (disable with `routineEnabled: false` for threshold-only behavior).
  *    A proactive cleanup: fires when the cooldown has elapsed and the context is large
  *    enough to be worth summarizing (well above Pi's ~20k "keep recent" tail, so
  *    routine cleanup only runs on substantial contexts).
  *
- * A cooldown prevents too-frequent compactions. It applies to the routine trigger and is
- * refreshed by ANY compaction (this extension, manual /compact, or Pi's built-in
- * threshold/overflow compaction), so the sources never stack up on each other.
+ * A cooldown prevents too-frequent compactions. It gates the routine trigger — and, after
+ * a failed compaction, the threshold trigger too — and is refreshed by ANY compaction
+ * (this extension, manual /compact, or Pi's built-in threshold/overflow compaction), so
+ * the sources never stack up on each other.
  */
 
 /** Config file location (all values optional; missing/invalid file falls back to defaults). */
@@ -31,26 +36,36 @@ interface AutoCompactConfig {
   thresholdTokens: number;
   /** Minimum minutes between routine compactions; 0 disables rate limiting. */
   minIntervalMinutes: number;
+  /** Set to false to keep only the threshold safety guard (no routine compaction). */
+  routineEnabled: boolean;
 }
 
 const DEFAULTS: AutoCompactConfig = {
   enabled: true,
   thresholdTokens: 400_000,
   minIntervalMinutes: 10,
+  routineEnabled: true,
 };
 
-/** Read the raw config file, or an empty object when missing/invalid. */
-function readRawConfig(): Record<string, unknown> {
+/**
+ * Read the raw config file. `data` is {} when the file is missing (ENOENT) or
+ * unparsable; `parseError` distinguishes the two so callers can warn about a discarded
+ * file instead of silently falling back to defaults.
+ */
+function loadRawConfig(): { data: Record<string, unknown>; parseError: string | null } {
   try {
-    return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>;
-  } catch {
-    return {};
+    return { data: JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as Record<string, unknown>, parseError: null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { data: {}, parseError: null };
+    }
+    return { data: {}, parseError: error instanceof Error ? error.message : String(error) };
   }
 }
 
 /** Read optional overrides from the config file, validating field by field. */
 function readConfig(): AutoCompactConfig {
-  const parsed = readRawConfig();
+  const parsed = loadRawConfig().data;
 
   const num = (value: unknown, fallback: number, min: number) =>
     typeof value === "number" && Number.isFinite(value) && value >= min ? value : fallback;
@@ -59,13 +74,20 @@ function readConfig(): AutoCompactConfig {
     enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULTS.enabled,
     thresholdTokens: num(parsed.thresholdTokens, DEFAULTS.thresholdTokens, 1),
     minIntervalMinutes: num(parsed.minIntervalMinutes, DEFAULTS.minIntervalMinutes, 0),
+    routineEnabled: typeof parsed.routineEnabled === "boolean" ? parsed.routineEnabled : DEFAULTS.routineEnabled,
   };
 }
 
-/** Merge a patch into the config file, preserving unknown keys. */
-function updateConfig(patch: Partial<AutoCompactConfig>): void {
+/**
+ * Merge a patch into the config file, preserving unknown keys (whenever the existing
+ * file parses). Returns the parse error when the previous file could not be read, so
+ * callers can warn that it was rewritten from defaults plus the patch.
+ */
+function updateConfig(patch: Partial<AutoCompactConfig>): string | null {
+  const { data, parseError } = loadRawConfig();
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...readRawConfig(), ...patch }, null, 2) + "\n");
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...data, ...patch }, null, 2) + "\n");
+  return parseError;
 }
 
 /**
@@ -88,51 +110,69 @@ export default async function (pi: ExtensionAPI) {
   let config = readConfig();
   /** When the last compaction of any source finished; 0 = none this session. */
   let lastCompactAt = 0;
+  /** True when the most recent compaction attempt (any source) failed; backs off the threshold trigger too. */
+  let lastCompactFailed = false;
   let compactInFlight = false;
   let compactWatchdog: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped on every triggerCompact, so a stale attempt can never clear a newer in-flight flag. */
+  let compactGeneration = 0;
 
   // Any compaction — ours, manual /compact, or Pi's built-in — refreshes the cooldown.
   // Failures count too: retrying a just-failed compaction would only loop.
-  const noteCompaction = () => {
+  const noteCompaction = (failed: boolean) => {
     lastCompactAt = Date.now();
+    lastCompactFailed = failed;
     compactInFlight = false;
   };
-  pi.on("session_compact", noteCompaction);
-  pi.on("session_compact_failed", noteCompaction);
+  pi.on("session_compact", () => noteCompaction(false));
+  pi.on("session_compact_failed", () => noteCompaction(true));
+
+  // A config file that exists but cannot be parsed silently falls back to defaults —
+  // surface that once per session, before a toggle could overwrite the file unnoticed.
+  pi.on("session_start", (_event, ctx) => {
+    const { parseError } = loadRawConfig();
+    if (parseError) {
+      ctx.ui.notify(`Auto-compact: ~/.pi/agent/auto-compact.json is invalid (${parseError}) — using defaults.`, "warning");
+    }
+  });
 
   function triggerCompact(ctx: ExtensionContext, reason: string, tokens: number) {
     // Cancel the previous watchdog so it cannot clear a newer in-flight flag.
     clearTimeout(compactWatchdog);
+    const generation = ++compactGeneration;
     compactInFlight = true;
     ctx.ui.notify(`Auto-compact: ${reason} (${fmtTokens(tokens)}) — compacting…`, "info");
+    // Single exit for every path that ends this compaction attempt. The generation
+    // check keeps a stale attempt (an older compaction finishing after a newer one
+    // started) from clearing the newer in-flight flag.
+    const settle = (message?: string, type: "info" | "warning" = "info") => {
+      if (generation !== compactGeneration) return;
+      compactInFlight = false;
+      if (message) ctx.ui.notify(message, type);
+    };
     try {
       ctx.compact({
-        onComplete: () => {
-          compactInFlight = false;
-        },
+        onComplete: () => settle(),
         onError: (error) => {
-          compactInFlight = false;
-          // A user abort surfaces as an error; report it as a cancellation, not a failure.
-          if (/cancel/i.test(error.message)) {
-            ctx.ui.notify("Auto-compact cancelled.", "info");
+          // A user abort surfaces as the exact error "Compaction cancelled"; report
+          // it as a cancellation, not a failure.
+          if (/^compaction cancelled$/i.test(error.message)) {
+            settle("Auto-compact cancelled.");
           } else {
-            ctx.ui.notify(`Auto-compact failed: ${error.message}`, "warning");
+            settle(`Auto-compact failed: ${error.message}`, "warning");
           }
         },
       });
     } catch (error) {
       // A stale ctx throws synchronously, before any callback or event could fire.
-      compactInFlight = false;
-      ctx.ui.notify(`Auto-compact failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      settle(`Auto-compact failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
       return;
     }
     // Watchdog: if neither a compaction event nor a callback ever arrives (e.g. the
     // session was replaced mid-compaction), the flag would silently disable this
     // extension for the rest of the session. Real compactions finish well within this.
     // unref() so the timer never keeps the process alive (print mode would hang).
-    compactWatchdog = setTimeout(() => {
-      compactInFlight = false;
-    }, 5 * 60_000);
+    compactWatchdog = setTimeout(() => settle(), 5 * 60_000);
     compactWatchdog.unref();
   }
 
@@ -147,9 +187,13 @@ export default async function (pi: ExtensionAPI) {
 
     const thresholdHit = usage.tokens >= config.thresholdTokens;
     const cooldownElapsed = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes) === 0;
-    if (thresholdHit) {
+    if (thresholdHit && (!lastCompactFailed || cooldownElapsed)) {
+      // Safety guard. Bypasses the cooldown — but not after a failed compaction:
+      // retrying on every settled run would only spam warnings, so a failure backs
+      // this trigger off until the cooldown elapses. Pi's built-in overflow
+      // compaction remains the emergency net in the meantime.
       triggerCompact(ctx, "threshold reached", usage.tokens);
-    } else if (cooldownElapsed && usage.tokens >= ROUTINE_MIN_TOKENS) {
+    } else if (config.routineEnabled && cooldownElapsed && usage.tokens >= ROUTINE_MIN_TOKENS) {
       triggerCompact(ctx, "run completed", usage.tokens);
     }
   });
@@ -160,8 +204,25 @@ export default async function (pi: ExtensionAPI) {
       const arg = args?.trim().toLowerCase();
       if (arg === "on" || arg === "off") {
         const enabled = arg === "on";
+        // Write first: only after the file write succeeded does the in-session config
+        // change, so a failed write never leaves the session and the file divergent.
+        let parseError: string | null;
+        try {
+          parseError = updateConfig({ enabled });
+        } catch (error) {
+          ctx.ui.notify(
+            `Auto-compact: could not save config — ${error instanceof Error ? error.message : String(error)}`,
+            "warning",
+          );
+          return;
+        }
         config = { ...config, enabled };
-        updateConfig({ enabled });
+        if (parseError) {
+          ctx.ui.notify(
+            `Auto-compact: config file was unreadable (${parseError}) — rewritten from defaults with this change.`,
+            "warning",
+          );
+        }
         ctx.ui.notify(`Auto-compact ${enabled ? "enabled" : "disabled"}.`, "info");
         return;
       }
@@ -172,16 +233,18 @@ export default async function (pi: ExtensionAPI) {
         usage && usage.tokens !== null
           ? `${fmtTokens(usage.tokens)} in context · threshold ${fmtTokens(config.thresholdTokens)}`
           : `threshold ${fmtTokens(config.thresholdTokens)} · usage unknown`;
+      const routineText = config.routineEnabled
+        ? `routine ≥ ${fmtTokens(ROUTINE_MIN_TOKENS)}`
+        : "routine: off";
       const cooldown = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes);
-      const cooldownText =
-        cooldown > 0 ? `cooldown ${cooldown} min remaining` : "cooldown: ready";
+      const cooldownText = cooldown > 0 ? `cooldown: ${cooldown} min remaining` : "cooldown: ready";
       const windowWarning =
         usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow
           ? `⚠️ threshold exceeds the ${fmtTokens(usage.contextWindow)} context window — it will never trigger`
           : undefined;
 
       ctx.ui.notify(
-        [`Auto-compact: ${state} — ${status}`, cooldownText, windowWarning]
+        [`Auto-compact: ${state} — ${status}`, routineText, cooldownText, windowWarning]
           .filter((line) => line !== undefined)
           .join("\n"),
         config.enabled ? "info" : "warning",

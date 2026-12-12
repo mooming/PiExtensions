@@ -596,3 +596,26 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
   트리거가 [96k, ~99k)에서만 발동; 큰 창(200k+) 모델에서 본래 의미대로 동작.
 - 부수 발견: 단일 메시지가 keepRecentTokens(20k)를 초과하면 compaction 자체가 불가능
   (Pi 한계, "Nothing to compact") — 확장이 제어할 영역 아님.
+
+### PR review loop (2026-12-09) — Round 1, four-role subagent review
+- Goal Inspector / Architect / Validator / Joker를 병렬 실행 → 13건 발견, 중복 제거 후
+  **10건을 PR #2에 인라인 코멘트로 게시** (review 6271245072). 전건 자체 검토 후 수용.
+- **코드 수정 (index.ts)**:
+  1. Generation counter + `settle()` 헬퍼 — 이전 compaction의 콜백이 새 in-flight 플래그를
+     지우는 경쟁 제거, 4개 경로의 중복 정리/알림 로직 단일화.
+  2. 취소 판별 `/cancel/i` → `/^compaction cancelled$/i` — Pi 소스(agent-session.js:2400)에서
+     실제 메시지가 정확히 "Compaction cancelled"임을 확인.
+  3. Threshold 트리거 실패 백오프 — 마지막 compaction이 실패했으면 쿨다운 경과까지 대기
+     (지속 실패 시 매 실행마다 경고 토스트가 뜨는 스팸 루프 차단).
+  4. `routineEnabled` (기본 true) — threshold만 유지하고 routine을 끄는 탈출구 추가.
+  5. `loadRawConfig()`가 ENOENT와 파싱 실패를 구분; 파싱 실패 시 session_start에서 1회 경고.
+  6. `updateConfig`가 파싱 실패 사실을 반환 → 토글 시 "defaults로 재작성" 경고.
+  7. 토글 순서 변경: 파일 쓰기 성공 후에만 인메모리 config 변경 (쓰기 실패 시 불일치 방지).
+  8. `/auto-compact` 상태에 `routine ≥ 96,000 tokens` (또는 `routine: off`) 표시 + 쿨다운
+     표기 형식 통일 ("cooldown: N min remaining" / "cooldown: ready").
+- **문서 동기화**: PLAN 20_000→96_000 (코드·README·JOURNAL과 불일치였던 유일한 파일),
+  루트 README에 "≥ 96k tokens" 명시, 확장 README에 routineEnabled·백오프·상태 출력 반영.
+- 잔여 위험 (문서화): session_compact(_failed) 이벤트에는 generation 정보가 없어
+  noteCompaction은 무조건 플래그를 해제 — Pi가 compaction을 직렬화하는 전제 하에
+  최악의 경우도 중복 compact() 시도 한 번. 콜백 경로는 generation으로 완전 차단됨.
+- 검증: `tsc --strict` 통과 (0 errors). 라운드 2 리뷰는 다음 커밋 후 실행.

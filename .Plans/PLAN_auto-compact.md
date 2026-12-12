@@ -19,12 +19,14 @@ skip if: usage == null || usage.tokens == null
 thresholdHit    = tokens >= thresholdTokens
 cooldownElapsed = now - lastCompactAt >= minIntervalMinutes * 60_000
 thresholdHit                                → compact (🔴 bypasses cooldown)
-else cooldownElapsed && tokens >= 20_000    → compact (🟡 routine, after completed run)
+else cooldownElapsed && tokens >= 96_000   → compact (🟡 routine, after completed run)
 else                                        → skip
 ```
 
-(20_000 = Pi's default `keepRecentTokens`: below it nothing can be summarized,
-`compact()` would fail with "Nothing to compact (session too small)".)
+(96_000 = well above Pi's default `keepRecentTokens` of 20_000: summarization only pays
+off with substantial material beyond the kept tail, so routine cleanup runs on large
+sessions only. `routineEnabled: false` turns the routine trigger off entirely, keeping
+only the threshold guard.)
 
 ## Cooldown bookkeeping
 `lastCompactAt` updated on `session_compact` AND `session_compact_failed` — covers all

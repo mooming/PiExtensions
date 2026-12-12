@@ -10,8 +10,10 @@ no retry, compaction, or queued continuation is pending. Compaction never interr
 
 | Trigger | Fires when | Cooldown |
 | --- | --- | --- |
-| 🔴 **Threshold** | context tokens ≥ `thresholdTokens` (e.g. 400,000) | bypasses it |
-| 🟡 **Meaningful run** | a run completed without being aborted (option a: *every* completed run counts) — and context ≥ 96k tokens (well above Pi's ~20k `keepRecentTokens` tail, so there is substantial material to summarize) | must have elapsed |
+| 🔴 **Threshold** | context tokens ≥ `thresholdTokens` (e.g. 400,000) | bypasses it — unless the last compaction failed, in which case it backs off until the cooldown elapses (Pi's built-in overflow compaction remains the emergency net) |
+| 🟡 **Routine** | a run completed without being aborted (option a: *every* completed run counts) — and context ≥ 96k tokens (well above Pi's ~20k `keepRecentTokens` tail, so there is substantial material to summarize) | must have elapsed |
+
+Set `routineEnabled: false` in the config to keep only the threshold guard.
 
 A **cooldown** (`minIntervalMinutes`) prevents too-frequent compactions. It is refreshed by
 *any* compaction — this extension, a manual `/compact`, or Pi's built-in threshold/overflow
@@ -43,7 +45,8 @@ falls back independently):
 {
   "enabled": true,
   "thresholdTokens": 400000,
-  "minIntervalMinutes": 10
+  "minIntervalMinutes": 10,
+  "routineEnabled": true
 }
 ```
 
@@ -52,17 +55,24 @@ falls back independently):
 | `enabled` | `true` | Master switch (toggled by `/auto-compact on\|off`) |
 | `thresholdTokens` | `400000` | Hard guard; compact as soon as usage reaches it |
 | `minIntervalMinutes` | `10` | Minimum minutes between routine compactions; `0` disables rate limiting |
+| `routineEnabled` | `true` | `false` keeps only the threshold guard — no routine compaction after completed runs |
 
 ## Command
 
 ```
-/auto-compact          status: enabled?, usage vs threshold, cooldown, window warning
+/auto-compact          status: enabled?, usage vs threshold, routine minimum, cooldown, window warning
 /auto-compact on       enable and persist
 /auto-compact off      disable and persist
 ```
 
-The status warns when `thresholdTokens` exceeds the current model's context window — in
-that case the threshold can never trigger and only the routine trigger fires.
+The status shows the routine minimum (`routine ≥ 96,000 tokens`, or `routine: off`) so a
+small session that never compacts is self-explanatory. It also warns when
+`thresholdTokens` exceeds the current model's context window — in that case the threshold
+can never trigger and only the routine trigger fires.
+
+If the config file exists but cannot be parsed, the extension warns at session start,
+falls back to defaults, and a later `/auto-compact on\|off` rewrites the file from
+defaults plus that change.
 
 ## Notes
 
