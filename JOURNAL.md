@@ -665,3 +665,9 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - [nit] 쿨다운 경과 + threshold 미달 상태에서 "retrying on next run"이 코드가 보장하지
   않는 동작을 약속 → "will retry once tokens reach the threshold"로 문구 정확화.
 - 검증: `tsc --strict` 통과 (0 errors). 라운드 6에서 0건 수렴 확인 예정.
+
+### PR review loop (2026-12-09) — Round 6, 수렴 (0건)
+- 라운드 5의 문구 수정 확인 + 전체 최종 패스: **4개 리뷰어 전원 0건** — 루프 종료.
+- 전체 추적: 10 → 8 → 4 → 3 → 1 → 0 (major 0, minor 11, nit 11, info 2 — 중복 제거 기준
+  26건 인라인 코멘트 게시, 모두 처리 또는 문서화된 설계상 수용).
+- 최종 헤드: c1c6ee6 이후 JOURNAL 갱신 커밋.
