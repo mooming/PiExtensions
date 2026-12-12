@@ -125,8 +125,9 @@ export default async function (pi: ExtensionAPI) {
   let config = readConfig();
   /** When the last compaction of any source finished; 0 = none this session. */
   let lastCompactAt = 0;
-  /** True when the most recent compaction attempt (any source) failed; backs off the threshold trigger too. */
-  let lastCompactFailed = false;
+  /** Why the most recent compaction attempt (any source) did not succeed — "failed" or
+   *  "cancelled" — or null when it succeeded; backs off the threshold trigger too. */
+  let lastCompactBlockReason: string | null = null;
   let compactInFlight = false;
   let compactWatchdog: ReturnType<typeof setTimeout> | undefined;
   /** Bumped on every triggerCompact, so a stale attempt can never clear a newer in-flight flag. */
@@ -134,13 +135,13 @@ export default async function (pi: ExtensionAPI) {
 
   // Any compaction — ours, manual /compact, or Pi's built-in — refreshes the cooldown.
   // Failures count too: retrying a just-failed compaction would only loop.
-  const noteCompaction = (failed: boolean) => {
+  const noteCompaction = (blockReason: string | null) => {
     lastCompactAt = Date.now();
-    lastCompactFailed = failed;
+    lastCompactBlockReason = blockReason;
     compactInFlight = false;
   };
-  pi.on("session_compact", () => noteCompaction(false));
-  pi.on("session_compact_failed", () => noteCompaction(true));
+  pi.on("session_compact", () => noteCompaction(null));
+  pi.on("session_compact_failed", (event) => noteCompaction(event.aborted ? "cancelled" : "failed"));
 
   // A config file that exists but cannot be parsed silently falls back to defaults —
   // surface that once per session, before a toggle could overwrite the file unnoticed.
@@ -203,11 +204,12 @@ export default async function (pi: ExtensionAPI) {
 
     const thresholdHit = usage.tokens >= config.thresholdTokens;
     const cooldownElapsed = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes) === 0;
-    if (thresholdHit && (!lastCompactFailed || cooldownElapsed)) {
-      // Safety guard. Bypasses the cooldown — but not after a failed compaction:
-      // retrying on every settled run would only spam warnings, so a failure backs
-      // this trigger off until the cooldown elapses. Pi's built-in overflow
-      // compaction remains the emergency net in the meantime.
+    if (thresholdHit && (!lastCompactBlockReason || cooldownElapsed)) {
+      // Safety guard. Bypasses the cooldown — but not after a failed or cancelled
+      // compaction: retrying on every settled run would only spam warnings, so a
+      // failure (or a user cancel, conservatively) backs this trigger off until the
+      // cooldown elapses. Pi's built-in overflow compaction remains the emergency
+      // net in the meantime.
       triggerCompact(ctx, "threshold reached", usage.tokens);
     } else if (config.routineEnabled && cooldownElapsed && usage.tokens >= ROUTINE_MIN_TOKENS) {
       triggerCompact(ctx, "run completed", usage.tokens);
@@ -235,7 +237,7 @@ export default async function (pi: ExtensionAPI) {
         config = { ...config, enabled };
         if (parseError) {
           ctx.ui.notify(
-            `Auto-compact: config file was unreadable (${parseError}) — rewritten from defaults with this change.`,
+            `Auto-compact: config file was unreadable (${parseError}) — rewritten from defaults with this change (old file kept as auto-compact.json.bak).`,
             "warning",
           );
         }
@@ -255,8 +257,10 @@ export default async function (pi: ExtensionAPI) {
       const cooldown = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes);
       const cooldownText = cooldown > 0 ? `cooldown: ${cooldown} min remaining` : "cooldown: ready";
       const backoffText =
-        config.enabled && lastCompactFailed
-          ? "threshold: backed off until cooldown elapses (last compaction failed)"
+        config.enabled && lastCompactBlockReason
+          ? cooldown > 0
+            ? `threshold: backed off while the cooldown runs (last compaction ${lastCompactBlockReason})`
+            : `threshold: retrying on next run (last compaction ${lastCompactBlockReason})`
           : undefined;
       const windowWarning =
         usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow

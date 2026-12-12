@@ -633,3 +633,17 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
   9. [info] `noteCompaction`의 무조건 플래그 해제 — 세션 이벤트에 generation 정보가 없어
      검사 불가능. 라운드 1 JOURNAL에 문서화된 잔여 위험 그대로. 코드 변경 없음.
 - 검증: `tsc --strict` 통과, JSON null 파싱 분류 로직 node 스모크 테스트 통과.
+
+### PR review loop (2026-12-09) — Round 3, 수렴 확인
+- 라운드 2의 8개 수정 전부 올바름을 확인. 신규 발견 **4건** (minor 1, nit 2, info 1) —
+  10 → 8 → 4로 감소. Architect는 0건.
+  1. [minor] 백오프 상태 라인이 쿨다운 경과 후에도 남아 "cooldown: ready"와 모순 →
+     `lastCompactFailed: boolean`을 `lastCompactBlockReason: string | null`로 교체.
+     쿨다운 중이면 "backed off while the cooldown runs", 경과했으면 "retrying on next run".
+  2. [info] 사용자가 취소한 compaction이 "failed"로 기록됨 → 보수적 백오프 동작은 유지하되
+     `event.aborted`로 원인을 구분 ("cancelled" vs "failed")해 상태 문구가 정확해짐.
+  3. [nit] 토글 재작성 경고에 .bak 백업 미표기 → "(old file kept as auto-compact.json.bak)" 추가.
+  4. [nit] README 플로우차트의 threshold 분기가 무조건적 쿨다운 bypass로 표시 → 예외 명시.
+- 부수 동기화 (셀프 리뷰에서 선제 파악): README unparsable 문단에 .bak 기재, PLAN Risks 행에
+  96k 최소치 반영.
+- 검증: `tsc --strict` 통과 (0 errors).

@@ -69,4 +69,4 @@ routineEnabled=true.
 | `tokens == null` right after compaction | skip until next valid usage |
 | threshold > model context window (never fires) | visible warning in `/auto-compact` status |
 | compact() fails repeatedly | failure refreshes cooldown; notify warning |
-| option (a) compacts even small contexts | documented; cooldown paces it; `off`/config escape hatch |
+| option (a) compacts even mid-size contexts | routine trigger skips contexts < 96k; cooldown paces it; `routineEnabled: false` escape hatch |

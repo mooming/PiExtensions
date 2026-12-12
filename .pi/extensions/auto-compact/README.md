@@ -27,7 +27,7 @@ agent_settled ──► aborted / in flight / pending messages? ──yes──�
         usage unknown (tokens == null)? ──yes──► skip
                      │no
                      ▼
-        tokens ≥ threshold? ──yes──► compact 🔴 (bypasses cooldown)
+        tokens ≥ threshold? ──yes──► compact 🔴 (bypasses cooldown unless last compaction failed)
                      │no
                      ▼
         tokens ≥ 96k and cooldown elapsed? ──yes──► compact 🟡 (routine)
@@ -72,7 +72,7 @@ can never trigger and only the routine trigger fires.
 
 If the config file exists but cannot be parsed, the extension warns at session start,
 falls back to defaults, and a later `/auto-compact on\|off` rewrites the file from
-defaults plus that change.
+defaults plus that change — the unparsable file is kept as `auto-compact.json.bak`.
 
 ## Notes
 
