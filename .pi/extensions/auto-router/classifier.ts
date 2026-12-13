@@ -58,17 +58,18 @@ export function buildTriageMessages(prompt: string, context: string) {
     {
       role: "system" as const,
       content:
-        "You triage coding jobs for model routing. Apply this rubric:\n"
+        "You triage coding jobs for model routing. You are NOT answering or executing "
+        + "the job; you are only classifying how hard it is. Apply this rubric:\n"
         + RUBRIC
-        + "\nAnswer with exactly one word: heavy or light.",
+        + "\nYour entire reply must be exactly one word: heavy or light. Any other answer is wrong.",
     },
     {
       role: "user" as const,
       content:
         `Recent conversation (context):\n${context || "(none)"}\n\n`
-        + `New job (the user's prompt):\n${prompt}\n\n`
+        + `New job (classify this; do not answer it):\n${prompt}\n\n`
         + "Could the bigger, more powerful model do this job meaningfully better? "
-        + "Answer exactly one word: heavy or light.",
+        + "Reply with exactly one word: heavy or light.",
     },
   ];
 }
@@ -88,19 +89,26 @@ export async function classifyWithModel(input: TriageInput): Promise<Tier> {
       model: input.modelId,
       messages: buildTriageMessages(input.prompt, input.context),
       temperature: 0,
-      max_tokens: 8,
+      // Reasoning models spend tokens thinking before the one-word answer;
+      // a tiny budget truncates the reasoning and yields no content at all.
+      max_tokens: 512,
       stream: false,
     }),
     signal: AbortSignal.timeout(input.timeoutMs ?? TRIAGE_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} from triage request`);
+    const body = await response.text().catch(() => "");
+    throw new Error(`HTTP ${response.status} from triage request: ${body.slice(0, 120)}`);
   }
-  const payload = await response.json() as { choices?: { message?: { content?: string } }[] };
-  const text = payload.choices?.[0]?.message?.content ?? "";
-  const match = /\b(heavy|light)\b/i.exec(text);
-  if (!match) throw new Error(`unreadable triage answer: ${text.slice(0, 80)}`);
-  return match[1].toLowerCase() as Tier;
+  const payload = await response.json() as { choices?: { message?: { content?: string | null; reasoning?: string | null } }[] };
+  const message = payload.choices?.[0]?.message ?? {};
+  // Reasoning models may leave content null and put everything in `reasoning`.
+  const text = [message.content, message.reasoning].filter(Boolean).join(" ");
+  // The last occurrence wins: reasoning often mentions both words before concluding.
+  const matches = [...text.matchAll(/\b(heavy|light)\b/gi)];
+  const last = matches[matches.length - 1];
+  if (!last) throw new Error(`unreadable triage answer: ${text.slice(0, 80)}`);
+  return last[1].toLowerCase() as Tier;
 }
 
 /**

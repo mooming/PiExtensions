@@ -43,7 +43,8 @@ const isChild = () => process.env[CHILD_ENV_FLAG] === "1";
 interface ModelRef { provider: string; model: string }
 
 interface RouterConfig {
-  enabled: boolean;
+  /** Absent = automatic: the router is on when two or more models are registered. */
+  enabled?: boolean;
   heavy?: ModelRef;
   light?: ModelRef;
   maxSwitchesPerRun?: number;
@@ -59,10 +60,10 @@ function loadConfig(): RouterConfig {
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath(), "utf-8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { enabled: false, ...parsed } as RouterConfig;
+      return { ...parsed } as RouterConfig;
     }
   } catch { /* absent or corrupt starts from defaults */ }
-  return { enabled: false };
+  return {};
 }
 
 /** Read-modify-write of a file only this extension writes; read-back confirms the landing. */
@@ -151,12 +152,12 @@ function recentContextExtract(ctx: ExtensionContext, maxChars = 1600): string {
   } catch { return ""; }
 }
 
-/** Chat-completions URL for a registry model, resolved through models.json when possible. */
-function triageEndpoint(model: ChatModel, providerDefs: Map<string, ProviderDef>): { url: string; apiKey?: string } | null {
+/** Base URL for a registry model, resolved through models.json when possible. The classifier appends the path. */
+function triageEndpoint(model: ChatModel, providerDefs: Map<string, ProviderDef>): { baseUrl: string; apiKey?: string } | null {
   if (model.api !== "openai-completions") return null;
   const def = providerDefs.get(model.provider);
-  const base = def?.baseUrl ?? model.baseUrl;
-  return base ? { url: chatCompletionsUrl(base), apiKey: def?.apiKey } : null;
+  const baseUrl = def?.baseUrl ?? model.baseUrl;
+  return baseUrl ? { baseUrl, apiKey: def?.apiKey } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -319,22 +320,33 @@ export default function (pi: ExtensionAPI) {
   /** Why the session last ended up on its model; shown in the status line for auditability. */
   let lastRouteNote: string | null = null;
 
+  /** Opt-in trace: PI_AUTO_ROUTER_DEBUG=1 writes routing decisions to stderr. */
+  const debug = (msg: string): void => {
+    if (process.env.PI_AUTO_ROUTER_DEBUG === "1") process.stderr.write(`[auto-router] ${msg}\n`);
+  };
+
   async function resolveRef(ref: ModelRef | undefined, ctx: ExtensionContext): Promise<ChatModel | undefined> {
     if (!ref) return undefined;
     const available = await ctx.modelRegistry.getAvailable();
     return available.find((m) => m.provider === ref.provider && m.id === ref.model);
   }
 
-  function statusText(config: RouterConfig): string {
-    if (!config.enabled) return "router: off";
+  /** Effective on/off: an explicit config value wins; absent means on when 2+ models are registered. */
+  async function effectiveEnabled(ctx: ExtensionContext, config = loadConfig()): Promise<boolean> {
+    if (config.enabled !== undefined) return config.enabled;
+    return (await ctx.modelRegistry.getAvailable()).length >= 2;
+  }
+
+  async function statusText(ctx: ExtensionContext, config = loadConfig()): Promise<string> {
+    if (!(await effectiveEnabled(ctx, config))) return "router: off";
     const tier = (ref?: ModelRef) => (ref ? `${ref.provider}/${ref.model}` : "unconfigured");
-    return `router: on · heavy ${tier(config.heavy)} · light ${tier(config.light)}`
+    return `router: on${config.enabled === undefined ? " (auto)" : ""} · heavy ${tier(config.heavy)} · light ${tier(config.light)}`
       + (config.pinned ? ` · pinned ${config.pinned}` : "")
       + (lastRouteNote ? ` · last: ${lastRouteNote}` : "");
   }
 
-  function updateStatus(ctx: ExtensionContext, config = loadConfig()): void {
-    ctx.ui.setStatus("router", statusText(config));
+  async function updateStatus(ctx: ExtensionContext, config = loadConfig()): Promise<void> {
+    ctx.ui.setStatus("router", await statusText(ctx, config));
   }
 
   function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" | "error" = "info"): void {
@@ -349,13 +361,14 @@ export default function (pi: ExtensionAPI) {
       return null;
     }
     const applied = await pi.setModel(model);
+    debug(`switchTo ${model.provider}/${model.id}: applied=${applied}`);
     if (!applied) {
       notify(ctx, `auto-router: could not activate ${modelLabel(model)} (no auth configured)`, "error");
       return null;
     }
     switchesThisRun++;
     lastRouteNote = `${tier} tier · ${modelLabel(model)} · ${why}`;
-    updateStatus(ctx, config);
+    await updateStatus(ctx, config);
     return lastRouteNote;
   }
 
@@ -367,13 +380,14 @@ export default function (pi: ExtensionAPI) {
     if (!endpoint) {
       return { tier: heuristicTier(job), source: "heuristic", reason: `current model (${modelLabel(current)}) is not an OpenAI-compatible endpoint; heuristic decided` };
     }
-    return triage({ baseUrl: endpoint.url, apiKey: endpoint.apiKey, modelId: current.id, prompt: job, context, timeoutMs: TRIAGE_TIMEOUT_MS });
+    debug(`triage endpoint: ${endpoint.baseUrl} model=${current.id}`);
+    return triage({ baseUrl: endpoint.baseUrl, apiKey: endpoint.apiKey, modelId: current.id, prompt: job, context, timeoutMs: TRIAGE_TIMEOUT_MS });
   }
 
   /** Resolve both tier models from the registry; null when the router cannot act. */
   async function resolveTiers(ctx: ExtensionContext): Promise<{ heavy: ChatModel; light: ChatModel; config: RouterConfig } | null> {
     const config = loadConfig();
-    if (!config.enabled) return null;
+    if (!(await effectiveEnabled(ctx, config))) return null;
     const heavy = await resolveRef(config.heavy, ctx);
     const light = await resolveRef(config.light, ctx);
     if (!heavy || !light) return null;
@@ -387,6 +401,7 @@ export default function (pi: ExtensionAPI) {
     if (isChild() || event.messageType !== "user") return;
     try {
       const tiers = await resolveTiers(ctx);
+      debug(`before_agent_start: tiers=${tiers ? "resolved" : "null"}, current=${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none"}`);
       if (!tiers) return;
       const { config } = tiers;
       if (sameModel(tiers.heavy, tiers.light)) return; // both tiers one model: nothing to route
@@ -422,16 +437,18 @@ export default function (pi: ExtensionAPI) {
       }
 
       const verdict = await triageCurrent(event.prompt, context, ctx);
+      debug(`triage: tier=${verdict.tier} source=${verdict.source} reason=${verdict.reason}`);
       const target = verdict.tier === "heavy" ? tiers.heavy : tiers.light;
       if (sameModel(ctx.model, target)) {
         lastRouteNote = `${verdict.tier} · ${modelLabel(target)} already active${verdict.source === "heuristic" ? " · heuristic fallback" : ""}`;
-        updateStatus(ctx, config);
+        await updateStatus(ctx, config);
         return;
       }
       const reason = await switchTo(target, verdict.tier, verdict.reason, ctx, config);
       if (reason) notify(ctx, `auto-router switched: ${reason}`);
     } catch (e) {
       // Registry or config failures must degrade to "no routing", never an unhandled rejection.
+      debug(`before_agent_start failed: ${(e as Error).stack ?? e}`);
       notify(ctx, `auto-router: routing skipped for this run (${(e as Error).message})`, "warning");
     }
   });
@@ -636,7 +653,7 @@ export default function (pi: ExtensionAPI) {
     return byLabel.get(chosen);
   }
 
-  pi.registerCommand("router-setup", {
+  pi.registerCommand("auto-route-setup", {
     description: "Configure the auto-router: pick the heavy and light models",
     handler: async (_args, ctx) => {
       const heavy = await pickModel("HEAVY tier (difficult jobs)", ctx);
@@ -654,12 +671,12 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`Both tiers point at ${modelLabel(heavy)} — routing will never switch. Pick two different models.`, "warning");
       }
       ctx.ui.notify(`Router configured. Heavy: ${modelLabel(heavy)} · Light: ${modelLabel(light)}. Enable with /router.`, "info");
-      updateStatus(ctx);
+      await updateStatus(ctx);
     },
   });
 
-  pi.registerCommand("router", {
-    description: "Toggle the auto-router on/off, or pin a tier: /router, /router heavy, /router light, /router auto",
+  pi.registerCommand("auto-route", {
+    description: "Toggle the auto-router on/off, or pin a tier: /auto-route, /auto-route heavy, /auto-route light, /auto-route auto",
     handler: async (args, ctx) => {
       const config = loadConfig();
       if (!config.heavy || !config.light) {
@@ -678,24 +695,24 @@ export default function (pi: ExtensionAPI) {
         if (saveError) ctx.ui.notify(saveError, "warning");
         ctx.ui.notify("Pin removed; automatic routing by triage.", "info");
       } else {
-        config.enabled = !config.enabled;
+        config.enabled = !(await effectiveEnabled(ctx, config));
         const saveError = saveConfig(config);
         if (saveError) ctx.ui.notify(saveError, "warning");
         ctx.ui.notify(config.enabled
           ? `auto-router on. Heavy: ${config.heavy.provider}/${config.heavy.model} · Light: ${config.light.provider}/${config.light.model}`
           : "auto-router off; the active model stays until you change it.", "info");
       }
-      updateStatus(ctx, config);
+      await updateStatus(ctx, config);
     },
   });
 
   // -- Status -----------------------------------------------------------------
 
   pi.on("session_start", async (_event, ctx) => {
-    updateStatus(ctx);
+    await updateStatus(ctx);
   });
 
   pi.on("model_select", async (_event, ctx) => {
-    updateStatus(ctx);
+    await updateStatus(ctx);
   });
 }

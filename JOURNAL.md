@@ -765,3 +765,26 @@ decision and is left to the user; items 2-4 accepted.
 Post-fix verification: `tsc --strict` clean; harness extended to 32 assertions (added:
 tier pin routing without triage, pin removal, hung-child watchdog SIGTERM + combined
 failover error), all passing.
+
+### Live verification and follow-up changes (user session)
+Live one-shot runs against the real servers exposed two triage defects the stub
+harness masked: (1) reasoning models (GLM-5.3) spend the token budget thinking,
+leaving content null with max_tokens 8 — raised to 512 and the `reasoning` field
+is parsed as a fallback, last heavy/light occurrence wins; (2) triageCurrent
+passed the full chat-completions URL as baseUrl and classifyWithModel appended
+/v1/chat/completions a second time (HTTP 404). The contract is now "endpoint
+returns the base, classifier appends the path"; the harness stub rejects any
+path but /v1/chat/completions so this class of bug cannot pass silently again.
+Added opt-in tracing: PI_AUTO_ROUTER_DEBUG=1 logs tiers, endpoint, verdict, and
+switch attempts to stderr — routing decisions are now observable in live runs.
+Live results: light job -> triaged light, switched to Qwen, answered by Qwen;
+heavy job -> triaged heavy, no wasted switch (same-model guard); delegate child
+routed to the light tier and relayed its result.
+
+User follow-ups: commands renamed /router -> /auto-route (and /router-setup ->
+/auto-route-setup) per user preference; `enabled` is now tri-state — absent
+means on by default when two or more models are registered (user decision,
+"two or more models -> on by default"), explicit true/false always wins.
+Harness extended to 36 assertions (auto-on, auto-off with one model, explicit
+false wins); tsc clean. User enabled the router manually (enabled: true),
+which keeps winning over the default.

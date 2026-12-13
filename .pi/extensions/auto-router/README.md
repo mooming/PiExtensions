@@ -44,10 +44,10 @@ Sent verbatim in every triage request and in both tools' descriptions:
 
 | Command | Effect |
 | --- | --- |
-| `/router-setup` | Pick the heavy-tier and light-tier models; persisted to `~/.pi/agent/auto-router.json` |
-| `/router` | Toggle the router on/off (persisted) |
-| `/router heavy` · `/router light` | Pin every run to one tier — no triage request, no automatic switching, until `/router auto` |
-| `/router auto` | Remove the pin; back to automatic routing |
+| `/auto-route-setup` | Pick the heavy-tier and light-tier models; persisted to `~/.pi/agent/auto-router.json` |
+| `/auto-route` | Toggle the router on/off (persisted) |
+| `/auto-route heavy` · `/auto-route light` | Pin every run to one tier — no triage request, no automatic switching, until `/auto-route auto` |
+| `/auto-route auto` | Remove the pin; back to automatic routing |
 
 ## Tools
 
@@ -92,7 +92,7 @@ Sent verbatim in every triage request and in both tools' descriptions:
 
 ## Configuration file
 
-`~/.pi/agent/auto-router.json` (written by `/router-setup` and `/router`):
+`~/.pi/agent/auto-router.json` (written by `/auto-route-setup` and `/auto-route`):
 
 ```json
 {
@@ -105,7 +105,10 @@ Sent verbatim in every triage request and in both tools' descriptions:
 }
 ```
 
-`pinned` is written by `/router heavy` / `/router light` and cleared by `/router auto`.
+`enabled` is optional: when absent, the router is **on by default as soon as two or
+more models are registered**, and off with fewer. An explicit `true` or `false`
+always wins. `pinned` is written by `/auto-route heavy` / `/auto-route light` and
+cleared by `/auto-route auto`.
 
 Models registered in `models.json` are read once when the extension loads; editing
 `models.json` mid-session requires a `/reload` for triage endpoints to follow.
