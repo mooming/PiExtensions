@@ -675,3 +675,93 @@ root `README.md` entry, `.Plans/PLAN_auto-compact.md`.
 - 약어 규칙의 범위 명시(#2)는 사용자 판단으로 의도적으로 보류 — SYSTEM.md의
   GUI/UI/HTML 용어와 충돌 여지가 남아 있어 후속 결정 필요.
 - 검증: 양 파일 모두 규칙 2건 존재 확인(grep), HTML은 기존 li 패턴과 동일하게 삽입.
+
+---
+
+## 2026-12-13 — New extension: auto-router (redesigned twice from "dual-provider")
+
+### Goal evolution (user decisions, in order)
+1. Subagents run on the second provider → superseded.
+2. Auto-route by task and each model's strength/capability → main session and subagent
+   sessions re-route automatically as work progresses.
+3. Difficulty ↔ power: difficult jobs → the bigger model, simple jobs → the lighter one.
+4. Triage by the **current model** (not always the heavy one), because the current model
+   already knows the conversation context; triage request carries a capped recent-context
+   extract.
+5. Rubric fixed by the user: root test = ambiguous → heavy, clear/well-defined → light;
+   worked examples; scope as tie-breaker; unknown scope defaults to heavy; coding
+   standards heavy vs code linter light with the interpretation boundary rule.
+
+### Decision log
+| Decision | Reason |
+| --- | --- |
+| Route the main session from `before_agent_start` via `pi.setModel()` | Verified in Pi 1.8.0: session-scoped, recorded in history, effective for the run about to start. No spawn/turn hook exists that could route earlier. |
+| Mid-run re-routing through a `request-route` tool, not turn-level classification | Turn hooks carry no job content; the model itself knows best when the job outgrows it. Cap (default 4/run) bounds ping-pong and prompt-cache misses. |
+| Triage = one direct HTTP chat request to the active model (`openai-completions` only) | No public one-shot completion API exists in ExtensionAPI; the thinking-probe precedent. Non-OpenAI APIs fall back to the heuristic instead of failing. |
+| Heuristic fallback on triage failure, defaulting heavy | Routing must never block a run; the costly misroute is heavy work on the weak model, so unknown leans heavy — same default as the rubric's tie-breaker. |
+| Capability overrides (vision, 75% context pressure) run before any model call | Deterministic, free, and they beat a wrong triage answer by construction. |
+| Delegate children: `pi --mode json -p --no-session --model <routed>` + `PI_AUTO_ROUTER_CHILD=1` env | Same invocation pattern as the official subagent example; the env guard keeps children from registering delegate/request-route and from routing, so recursion is impossible rather than merely discouraged. |
+| Failover retries a child only when it produced zero assistant turns | A child that already ran tools may have made file edits; a blind retry duplicates side effects. |
+| `maxTokens: 8`, `temperature: 0`, one-word answer, regex parse | Smallest possible triage response; unreadable answers fall back. |
+| Config in `~/.pi/agent/auto-router.json` with read-back guard | Own namespace (never models.json, which Pi validates); read-back confirms writes, the pattern used by model-selector's settings writes. |
+| Reuse `model-capabilities.json` and the registry for vision/context, never re-probe | The model-selector extension already owns measurement; duplicating it would create two sources of truth. |
+
+### Verification
+- `tsc 5.9 --strict` against Pi 1.8.0's shipped `.d.ts` (paths mapping in a scratch
+  tsconfig): 0 errors.
+- Scripted harness (27 assertions, all passing): loads the real extension through jiti
+  with Pi's own alias map; stub triage HTTP server; fake `pi` child binary; stubbed
+  ExtensionAPI. Covers: both routing directions, no-op stays, vision override without a
+  triage call, context override without a triage call, heuristic fallback (light and
+  heavy), recent-context extract reaching the triage request, delegate child spawned with
+  the routed `--model`, child output and usage recording, failover to the other tier with
+  a note, switch cap refusing the second mid-run switch, toggle persistence and off = no
+  routing, recursion guard (no tools, no routing in child), `/router-setup` persistence,
+  parallel delegation (2 children, 2/2 succeeded).
+- Two defects found and fixed during verification: tool registration was only guarded
+  inside `execute()` (children declared tools they cannot act on) → moved to
+  registration-time guard; a harness bug (stale triage answer) initially masked the cap
+  test.
+
+### Known limitations
+- One triage request per prompt and per delegated task goes to the active model; a
+  prompt-cache miss on every switch.
+- Triage requires the active model to speak `openai-completions`; other APIs fall back
+  to the heuristic.
+- Residual risk: a light model can under-classify a ramping job; mitigated by the
+  asymmetric triage question, `request-route`, and failover, not eliminated.
+- No live end-to-end run yet: live check with both real servers is left to the user.
+
+### Review round (four-role panel, four independent agents)
+Goal Inspector: all five confirmed requirements delivered and traceable; flagged plan/code
+drift (config shape, capability source, failover scope, parallel/agent delegation not in
+the plan). Architect: structure sound; 3 majors (parallel delegation dropped the agent
+system prompt; runWithFailover re-resolved tiers per child; override paths switched
+without a same-model guard, wasting cap slots). Validator: no blockers; 2 majors (a hung
+child could hang delegation forever — no watchdog; a failing parallel worker discarded
+the remaining tasks), plus minors (final partial stdout line dropped, cap parse, sync
+appendUsage confirmed, handler-level try/catch). Joker: ranked UX friction; top item
+(triage via the local model) contradicts the user's explicit current-model-triage
+decision and is left to the user; items 2-4 accepted.
+
+| Review finding | Fix applied |
+| --- | --- |
+| Parallel delegation dropped the `agent` system prompt | `systemPromptFile` passed in the parallel worker options |
+| `runWithFailover` re-resolved tiers per child (up to 8 registry lookups) | `tiers` threaded in as a parameter |
+| No-op switches consumed cap slots (images/context overrides) | `sameModel` guard before every override switch |
+| Hung child hung delegation forever | Watchdog: `childTimeoutMs` (default 10 min, floor 1 s), SIGTERM → SIGKILL escalation, reported as a failed run with a note |
+| A failing parallel worker discarded remaining tasks | Worker body wrapped; a synthetic failed `ChildRun` lands in its slot |
+| Final partial stdout line dropped | `processLine(buffer)` on close (shared with the streaming path) |
+| `maxSwitchesPerRun: "abc"` silently disabled the cap | `Number(...) \|\| DEFAULT` |
+| Registry/config rejection = unhandled rejection | `before_agent_start`, `request-route`, and `delegate` bodies wrapped; routing degrades to "no routing" with a warning |
+| Degraded triage invisible (Joker) | Heuristic decisions show in the status line's `last:` note and in switch reasons |
+| Switch reasons evaporate (Joker) | Status line carries `last: <tier> · <model> · <why>` |
+| No escape hatch from a wrong route (Joker) | `/router heavy`, `/router light`, `/router auto` pin, persisted |
+| pickModel double label + duplicate-label mis-pick | Label map built once |
+| `/router` fake-model cast | Plain strings from config |
+| Dead `isChild()` branches in tool bodies | Removed (registration-time guard covers it) |
+| Plan drift (config shape, capability source, failover scope, delegation features) | Plan updated to match the implementation |
+
+Post-fix verification: `tsc --strict` clean; harness extended to 32 assertions (added:
+tier pin routing without triage, pin removal, hung-child watchdog SIGTERM + combined
+failover error), all passing.

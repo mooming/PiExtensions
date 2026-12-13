@@ -1,0 +1,111 @@
+# auto-router
+
+Route each job to the right model automatically. The main session and every delegated
+subagent session are re-routed as work progresses: difficult jobs go to the high-power
+model, simple jobs to the lighter model.
+
+## How it works
+
+```
+user prompt ──▶ before_agent_start
+                 ├─ capability overrides (images, context size) — no model call
+                 └─ triage request to the CURRENT model, carrying a short
+                    recent-conversation extract → "heavy" or "light"
+                        │
+                        ▼  pi.setModel() for this run (recorded in session history)
+        ┌───────────────────────────┐
+        ▼                           ▼
+  heavy model (big)           light model (small)
+  difficult jobs              simple jobs
+        ▲                           ▲
+        └──── request-route tool ───┘
+  mid-run: the model calls it when the job outgrows or undershoots the active
+  model; the switch takes effect on the next turn, capped per run
+```
+
+Subagents (the `delegate` tool) are child `pi` processes pinned to the routed model;
+the same triage decides which tier each task gets.
+
+## Triage rubric
+
+Sent verbatim in every triage request and in both tools' descriptions:
+
+- **Root test**: ambiguous jobs are heavy; clear, well-defined jobs are light.
+- **Heavy examples**: system design; feature design; analysing goals; debugging;
+  investigating root causes in the codebase; coding standards (defining, reviewing, or
+  reasoning about them).
+- **Light examples**: running a code linter and applying its mechanical findings; simple
+  null-guard errors; simple replacements; simple version-control operations; debugging
+  simple code (within about 100 lines).
+- **Tie-breaker**: ambiguity decides, then scope. Unknown scope defaults to heavy.
+- A lint finding that needs interpretation is heavy; an unambiguous mechanical fix is light.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `/router-setup` | Pick the heavy-tier and light-tier models; persisted to `~/.pi/agent/auto-router.json` |
+| `/router` | Toggle the router on/off (persisted) |
+| `/router heavy` · `/router light` | Pin every run to one tier — no triage request, no automatic switching, until `/router auto` |
+| `/router auto` | Remove the pin; back to automatic routing |
+
+## Tools
+
+| Tool | Effect |
+| --- | --- |
+| `delegate` | Run a task (or parallel `tasks`, max 8) in a child `pi` process on the routed model. Optional `agent` names a markdown system prompt in `.pi/agents/` or `~/.pi/agent/agents/`. |
+| `request-route` | Ask the router to re-evaluate the active model for the job you describe. |
+
+## Safety behaviour
+
+- **Capability overrides win**: prompts with images route to the vision-capable model;
+  prompts exceeding ~75% of the light model's context window route to the big model —
+  both without a triage request.
+- **Heuristic fallback**: if the triage request fails (server down, unreadable answer,
+  non-OpenAI-compatible active model), a text-only heuristic decides; never blocks a run.
+- **Failover**: a delegate child that fails before doing anything (zero assistant turns)
+  is retried once on the other tier's model. Children that already ran are not retried —
+  a retry could duplicate file edits.
+- **Switch cap**: at most 4 model switches per run (configurable `maxSwitchesPerRun`),
+  against ping-pong and prompt-cache churn.
+- **Child watchdog**: a delegate child that hangs (provider socket stall, deadlock) is
+  SIGTERMed after `childTimeoutMs` (default 10 minutes, floor 1 second) and reported as
+  a failed run, so delegation can never hang forever.
+- **Auditable status line**: the footer shows the router state, an optional pin, and the
+  reason for the most recent routing decision — the router is inspectable, not magic.
+- **Recursion guard**: delegate children run with `PI_AUTO_ROUTER_CHILD=1`; the extension
+  registers no tools and no routing inside them.
+- **Usage accounting**: delegate runs are recorded with `pi.appendUsage({ kind: "delegate" })`
+  so session totals include subagent tokens.
+
+## Known costs and limits
+
+- One short triage request per prompt and per delegated task, sent to the active model.
+- Every switch is a prompt-cache miss on the new model.
+- Triage works only when the active model speaks the OpenAI chat-completions API
+  (`openai-completions`); other APIs fall back to the heuristic.
+- Residual risk: a light model can under-classify a ramping job and stay light. The
+  asymmetric triage question ("could the bigger model do this meaningfully better?"),
+  the `request-route` tool, and failover mitigate but do not eliminate this.
+- If the routed provider for the main session is down, Pi surfaces the request error;
+  the router itself does not pre-flight the provider.
+
+## Configuration file
+
+`~/.pi/agent/auto-router.json` (written by `/router-setup` and `/router`):
+
+```json
+{
+  "enabled": true,
+  "heavy": { "provider": "anav96", "model": "glm-big" },
+  "light": { "provider": "localhost", "model": "qwen-small" },
+  "maxSwitchesPerRun": 4,
+  "pinned": null,
+  "childTimeoutMs": 600000
+}
+```
+
+`pinned` is written by `/router heavy` / `/router light` and cleared by `/router auto`.
+
+Models registered in `models.json` are read once when the extension loads; editing
+`models.json` mid-session requires a `/reload` for triage endpoints to follow.
