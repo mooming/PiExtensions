@@ -110,5 +110,18 @@ more models are registered**, and off with fewer. An explicit `true` or `false`
 always wins. `pinned` is written by `/auto-route heavy` / `/auto-route light` and
 cleared by `/auto-route auto`.
 
+Further options:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `announceRouting` | `true` | Announce which model runs each job: `auto-router: <model> (<tier>) runs this job · <why>` |
+| `handoffOnSwitch` | `true` | After a switch, the outgoing model writes a short handoff (goal, decisions, state, next step), injected at the start of the next run |
+| `compactAskThreshold` | `0.6` | When context exceeds this share of the **smaller** tier model's window, the router asks whether to run compaction (once per excursion; `0` disables) |
+| `childTimeoutMs` | `600000` | Watchdog cap on one delegate child |
+| `maxSwitchesPerRun` | `4` | Model switches allowed within one run |
+
+The status line (footer) always shows the live state:
+`router: on · running <model> · heavy <model> · light <model> · pinned <tier> · last: <tier> · <why>`.`
+
 Models registered in `models.json` are read once when the extension loads; editing
 `models.json` mid-session requires a `/reload` for triage endpoints to follow.

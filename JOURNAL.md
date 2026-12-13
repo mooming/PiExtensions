@@ -788,3 +788,24 @@ means on by default when two or more models are registered (user decision,
 Harness extended to 36 assertions (auto-on, auto-off with one model, explicit
 false wins); tsc clean. User enabled the router manually (enabled: true),
 which keeps winning over the default.
+
+### Handoff, compaction offer, and routing announcements (user session)
+Three user requests, one design constraint discovered in the Pi source: extension
+ctx.compact() begins with `await this.abort()`, so compaction can never run at the
+moment of a switch without killing the active run — any switch-time context work
+must be deferred to agent_end (session idle).
+1. Handoff on switch (chosen over full compaction after an options review):
+   after the turn ends, the outgoing model writes a short handoff (goal, decisions,
+   state, next step) via a plain chat-completions call; the next before_agent_start
+   injects it as a custom message (result.message is the sanctioned injection point;
+   ctx.sessionManager is read-only and custom entries don't reach the model anyway).
+2. Compaction offer: at agent_end, when context exceeds 60% (configurable) of the
+   SMALLER tier model's window, the router asks via ui.confirm and compacts on
+   acceptance. Hysteresis: one ask per excursion above the threshold.
+3. Announcements: every routing outcome now notifies "auto-router: <model> (<tier>)
+   runs this job · <why>", and the status line gained a persistent "running <model>".
+New config: announceRouting (default on), handoffOnSwitch (default on),
+compactAskThreshold (default 0.6). classifier.ts gained a generic complete()
+reused by triage. Harness at 47 assertions (multi-handler dispatch fixed in the
+fake pi; live ctx.model getter modeled); tsc clean; live one-shot run generated
+a real 782-char handoff.

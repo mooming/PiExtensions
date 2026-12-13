@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type } from "typebox";
-import { chatCompletionsUrl, heuristicTier, RUBRIC, TRIAGE_TIMEOUT_MS, triage, type TriageVerdict, type Tier } from "./classifier.ts";
+import { chatCompletionsUrl, complete, heuristicTier, RUBRIC, TRIAGE_TIMEOUT_MS, triage, type TriageVerdict, type Tier } from "./classifier.ts";
 
 /** Parallel delegate tasks hard cap (matches the official subagent example). */
 const MAX_PARALLEL_TASKS = 8;
@@ -31,6 +31,12 @@ const CHARS_PER_TOKEN = 4;
 const CONTEXT_PRESSURE = 0.75;
 /** Recursion guard: set in delegate children so they cannot delegate again. */
 const CHILD_ENV_FLAG = "PI_AUTO_ROUTER_CHILD";
+/** Default share of the smaller tier window above which compaction is offered. */
+const DEFAULT_COMPACT_ASK_THRESHOLD = 0.6;
+/** Context-extract size for the handoff summary (larger than the triage extract). */
+const HANDOFF_CONTEXT_CHARS = 6000;
+/** customType of the injected handoff message. */
+const HANDOFF_CUSTOM_TYPE = "auto-router-handoff";
 
 type ChatModel = Model<any>;
 
@@ -52,6 +58,12 @@ interface RouterConfig {
   pinned?: "heavy" | "light";
   /** Wall-clock cap on one delegate child; the watchdog SIGTERMs then SIGKILLs. */
   childTimeoutMs?: number;
+  /** Write a handoff summary after any model switch (default true). */
+  handoffOnSwitch?: boolean;
+  /** Announce which model runs each job (default true). */
+  announceRouting?: boolean;
+  /** Offer compaction above this share of the smaller tier window; 0 disables. Default 0.6. */
+  compactAskThreshold?: number;
 }
 
 const configPath = () => path.join(getAgentDir(), "auto-router.json");
@@ -319,6 +331,12 @@ export default function (pi: ExtensionAPI) {
   let switchesThisRun = 0;
   /** Why the session last ended up on its model; shown in the status line for auditability. */
   let lastRouteNote: string | null = null;
+  /** Set when a switch happened this run; consumed at agent_end to generate the handoff. */
+  let handoffPending = false;
+  /** In-flight handoff generation; consumed (and injected) by the next before_agent_start. */
+  let handoffPromise: Promise<string | null> | null = null;
+  /** Hysteresis for the compaction offer: ask once per excursion above the threshold. */
+  let usageAboveThreshold = false;
 
   /** Opt-in trace: PI_AUTO_ROUTER_DEBUG=1 writes routing decisions to stderr. */
   const debug = (msg: string): void => {
@@ -340,7 +358,7 @@ export default function (pi: ExtensionAPI) {
   async function statusText(ctx: ExtensionContext, config = loadConfig()): Promise<string> {
     if (!(await effectiveEnabled(ctx, config))) return "router: off";
     const tier = (ref?: ModelRef) => (ref ? `${ref.provider}/${ref.model}` : "unconfigured");
-    return `router: on${config.enabled === undefined ? " (auto)" : ""} · heavy ${tier(config.heavy)} · light ${tier(config.light)}`
+    return `router: on${config.enabled === undefined ? " (auto)" : ""} · running ${ctx.model ? modelLabel(ctx.model) : "none"} · heavy ${tier(config.heavy)} · light ${tier(config.light)}`
       + (config.pinned ? ` · pinned ${config.pinned}` : "")
       + (lastRouteNote ? ` · last: ${lastRouteNote}` : "");
   }
@@ -368,8 +386,73 @@ export default function (pi: ExtensionAPI) {
     }
     switchesThisRun++;
     lastRouteNote = `${tier} tier · ${modelLabel(model)} · ${why}`;
+    if (config.handoffOnSwitch !== false) handoffPending = true;
     await updateStatus(ctx, config);
     return lastRouteNote;
+  }
+
+  /** After a switch, have the outgoing model write a short, precise handoff. Never blocks: errors yield null. */
+  async function generateHandoff(ctx: ExtensionContext): Promise<string | null> {
+    try {
+      const model = ctx.model;
+      if (!model) return null;
+      const endpoint = triageEndpoint(model, providerDefs);
+      if (!endpoint) return null;
+      const text = await complete({
+        baseUrl: endpoint.baseUrl,
+        apiKey: endpoint.apiKey,
+        modelId: model.id,
+        system:
+          "You are handing this task to another model. Write a short, precise handoff. State: "
+          + "(1) the current goal exactly — what is being done and what counts as done; "
+          + "(2) key decisions and constraints; (3) the exact state of work: completed, in progress, next step; "
+          + "(4) files, commands, or branches involved. Be terse and factual; no preamble; no questions.",
+        prompt: "Write the handoff for the conversation below.",
+        context: recentContextExtract(ctx, HANDOFF_CONTEXT_CHARS),
+        maxTokens: 400,
+        timeoutMs: TRIAGE_TIMEOUT_MS,
+      });
+      debug(`handoff generated (${text.length} chars)`);
+      return text;
+    } catch (e) {
+      debug(`handoff generation failed: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Consume the pending handoff, if any, for injection at the start of the next run. */
+  async function takeHandoff(): Promise<string | null> {
+    if (!handoffPromise) return null;
+    const pending = handoffPromise;
+    handoffPromise = null;
+    const text = await pending;
+    return text ? `Handoff from the previous model:\n\n${text}\n\n(Continue the task described above precisely.)` : null;
+  }
+
+  /** Offer compaction once per excursion above the threshold share of the smaller tier window. */
+  async function maybeAskCompaction(ctx: ExtensionContext): Promise<void> {
+    const config = loadConfig();
+    if (!(await effectiveEnabled(ctx, config))) return;
+    const threshold = Number(config.compactAskThreshold ?? DEFAULT_COMPACT_ASK_THRESHOLD);
+    if (!(threshold > 0)) return;
+    const tiers = await resolveTiers(ctx);
+    if (!tiers) return;
+    const limit = Math.min(tiers.heavy.contextWindow, tiers.light.contextWindow);
+    if (!(limit > 0)) return;
+    const usage = ctx.getContextUsage();
+    if (!usage?.tokens) return;
+    const above = usage.tokens > limit * threshold;
+    if (!above) { usageAboveThreshold = false; return; }
+    if (usageAboveThreshold) return; // already offered during this excursion
+    usageAboveThreshold = true;
+    const pct = Math.round((usage.tokens / limit) * 100);
+    const ok = await ctx.ui.confirm(
+      "auto-router",
+      `Context is at ${pct}% of the smaller model's window (${Math.round(limit / 1000)}k tokens). Compaction is recommended. Run it now?`,
+    );
+    if (ok) {
+      ctx.compact({ onError: (e) => notify(ctx, `auto-router: compaction failed: ${e.message}`, "warning") });
+    }
   }
 
   /** Triage a job through the currently active model; heuristic when that is impossible. */
@@ -385,6 +468,12 @@ export default function (pi: ExtensionAPI) {
   }
 
   /** Resolve both tier models from the registry; null when the router cannot act. */
+  /** Per-run announcement of which model handles the job (opt-out via announceRouting). */
+  function announce(ctx: ExtensionContext, config: RouterConfig, model: ChatModel, tier: string, detail: string): void {
+    if (config.announceRouting === false) return;
+    notify(ctx, `auto-router: ${modelLabel(model)} (${tier}) runs this job · ${detail}`, "info");
+  }
+
   async function resolveTiers(ctx: ExtensionContext): Promise<{ heavy: ChatModel; light: ChatModel; config: RouterConfig } | null> {
     const config = loadConfig();
     if (!(await effectiveEnabled(ctx, config))) return null;
@@ -396,6 +485,18 @@ export default function (pi: ExtensionAPI) {
 
   // -- Main-session routing -------------------------------------------------
 
+  // Injects a pending handoff (written by the outgoing model after a switch) at run start.
+  // A separate handler, registered first, because the routing handler has early returns.
+  pi.on("before_agent_start", async () => {
+    try {
+      const handoff = await takeHandoff();
+      if (handoff) return { message: { customType: HANDOFF_CUSTOM_TYPE, content: handoff, display: true } };
+    } catch (e) {
+      debug(`handoff injection failed: ${(e as Error).message}`);
+    }
+    return undefined;
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
     switchesThisRun = 0;
     if (isChild() || event.messageType !== "user") return;
@@ -406,13 +507,12 @@ export default function (pi: ExtensionAPI) {
       const { config } = tiers;
       if (sameModel(tiers.heavy, tiers.light)) return; // both tiers one model: nothing to route
 
-      // A pin from /router heavy|light overrides everything, no triage request.
+      // A pin from /auto-route heavy|light overrides everything, no triage request.
       if (config.pinned) {
         const target = config.pinned === "heavy" ? tiers.heavy : tiers.light;
-        if (!sameModel(ctx.model, target)) {
-          const reason = await switchTo(target, config.pinned, "pinned with /router", ctx, config);
-          if (reason) notify(ctx, `auto-router switched: ${reason}`);
-        }
+        const wasActive = sameModel(ctx.model, target);
+        if (!wasActive) await switchTo(target, config.pinned, "pinned with /auto-route", ctx, config);
+        announce(ctx, config, target, config.pinned, wasActive ? "pinned, already active" : "switched");
         return;
       }
 
@@ -420,19 +520,17 @@ export default function (pi: ExtensionAPI) {
       // same-model guard keeps a no-op switch from consuming a cap slot.
       const images = "images" in event ? (event.images ?? []) : [];
       if (images.length > 0 && !hasVision(tiers.light) && hasVision(tiers.heavy)) {
-        if (!sameModel(ctx.model, tiers.heavy)) {
-          const reason = await switchTo(tiers.heavy, "heavy", "prompt carries images and the light model cannot see", ctx, config);
-          if (reason) notify(ctx, `auto-router switched: ${reason}`);
-        }
+        const wasActive = sameModel(ctx.model, tiers.heavy);
+        if (!wasActive) await switchTo(tiers.heavy, "heavy", "prompt carries images and the light model cannot see", ctx, config);
+        announce(ctx, config, tiers.heavy, "heavy", wasActive ? "images override, already active" : "switched (images override)");
         return;
       }
       const context = recentContextExtract(ctx);
       const estimate = estimateTokens(event.prompt + context);
       if (tiers.light.contextWindow > 0 && estimate > tiers.light.contextWindow * CONTEXT_PRESSURE) {
-        if (!sameModel(ctx.model, tiers.heavy)) {
-          const reason = await switchTo(tiers.heavy, "heavy", "prompt exceeds the light model's context window", ctx, config);
-          if (reason) notify(ctx, `auto-router switched: ${reason}`);
-        }
+        const wasActive = sameModel(ctx.model, tiers.heavy);
+        if (!wasActive) await switchTo(tiers.heavy, "heavy", "prompt exceeds the light model's context window", ctx, config);
+        announce(ctx, config, tiers.heavy, "heavy", wasActive ? "large prompt, already active" : "switched (large prompt)");
         return;
       }
 
@@ -442,10 +540,11 @@ export default function (pi: ExtensionAPI) {
       if (sameModel(ctx.model, target)) {
         lastRouteNote = `${verdict.tier} · ${modelLabel(target)} already active${verdict.source === "heuristic" ? " · heuristic fallback" : ""}`;
         await updateStatus(ctx, config);
+        announce(ctx, config, target, verdict.tier, verdict.source === "heuristic" ? "already active (heuristic fallback)" : "already active");
         return;
       }
       const reason = await switchTo(target, verdict.tier, verdict.reason, ctx, config);
-      if (reason) notify(ctx, `auto-router switched: ${reason}`);
+      if (reason) announce(ctx, config, target, verdict.tier, `switched (${verdict.reason})`);
     } catch (e) {
       // Registry or config failures must degrade to "no routing", never an unhandled rejection.
       debug(`before_agent_start failed: ${(e as Error).stack ?? e}`);
@@ -714,5 +813,20 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("model_select", async (_event, ctx) => {
     await updateStatus(ctx);
+  });
+
+  // -- Post-run: handoff generation and the compaction offer -----------------
+
+  pi.on("agent_end", async (_event, ctx) => {
+    try {
+      if (isChild()) return;
+      if (handoffPending) {
+        handoffPending = false;
+        handoffPromise = generateHandoff(ctx);
+      }
+      await maybeAskCompaction(ctx);
+    } catch (e) {
+      debug(`agent_end failed: ${(e as Error).stack ?? e}`);
+    }
   });
 }

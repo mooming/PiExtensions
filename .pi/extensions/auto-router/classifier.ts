@@ -39,6 +39,17 @@ export interface TriageInput {
   timeoutMs?: number;
 }
 
+export interface CompleteInput {
+  baseUrl: string;
+  apiKey?: string;
+  modelId: string;
+  system: string;
+  prompt: string;
+  context?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}
+
 export interface TriageVerdict {
   tier: Tier;
   /** "model" = the active model decided; "heuristic" = text-only fallback decided. */
@@ -53,32 +64,12 @@ export function chatCompletionsUrl(baseUrl: string): string {
   return base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
 }
 
-export function buildTriageMessages(prompt: string, context: string) {
-  return [
-    {
-      role: "system" as const,
-      content:
-        "You triage coding jobs for model routing. You are NOT answering or executing "
-        + "the job; you are only classifying how hard it is. Apply this rubric:\n"
-        + RUBRIC
-        + "\nYour entire reply must be exactly one word: heavy or light. Any other answer is wrong.",
-    },
-    {
-      role: "user" as const,
-      content:
-        `Recent conversation (context):\n${context || "(none)"}\n\n`
-        + `New job (classify this; do not answer it):\n${prompt}\n\n`
-        + "Could the bigger, more powerful model do this job meaningfully better? "
-        + "Reply with exactly one word: heavy or light.",
-    },
-  ];
-}
-
 /**
- * Ask the model to triage. Throws on transport errors, non-200 answers, and
- * responses that contain neither word — the caller falls back to the heuristic.
+ * One plain chat-completions call. Throws on transport errors, non-200 answers,
+ * and responses without usable text. The joined content/reasoning text is returned
+ * because reasoning models may leave content null.
  */
-export async function classifyWithModel(input: TriageInput): Promise<Tier> {
+export async function complete(input: CompleteInput): Promise<string> {
   const response = await fetch(chatCompletionsUrl(input.baseUrl), {
     method: "POST",
     headers: {
@@ -87,23 +78,49 @@ export async function classifyWithModel(input: TriageInput): Promise<Tier> {
     },
     body: JSON.stringify({
       model: input.modelId,
-      messages: buildTriageMessages(input.prompt, input.context),
+      messages: [
+        { role: "system", content: input.system },
+        { role: "user", content: input.context ? `${input.prompt}\n\n${input.context}` : input.prompt },
+      ],
       temperature: 0,
-      // Reasoning models spend tokens thinking before the one-word answer;
-      // a tiny budget truncates the reasoning and yields no content at all.
-      max_tokens: 512,
+      max_tokens: input.maxTokens ?? 512,
       stream: false,
     }),
     signal: AbortSignal.timeout(input.timeoutMs ?? TRIAGE_TIMEOUT_MS),
   });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`HTTP ${response.status} from triage request: ${body.slice(0, 120)}`);
+    throw new Error(`HTTP ${response.status}: ${body.slice(0, 120)}`);
   }
   const payload = await response.json() as { choices?: { message?: { content?: string | null; reasoning?: string | null } }[] };
   const message = payload.choices?.[0]?.message ?? {};
-  // Reasoning models may leave content null and put everything in `reasoning`.
-  const text = [message.content, message.reasoning].filter(Boolean).join(" ");
+  const text = [message.content, message.reasoning].filter(Boolean).join(" ").trim();
+  if (!text) throw new Error("empty response");
+  return text;
+}
+
+/**
+ * Ask the model to triage. Throws on transport errors, non-200 answers, and
+ * responses that contain neither word — the caller falls back to the heuristic.
+ */
+export async function classifyWithModel(input: TriageInput): Promise<Tier> {
+  const text = await complete({
+    baseUrl: input.baseUrl,
+    apiKey: input.apiKey,
+    modelId: input.modelId,
+    system:
+      "You triage coding jobs for model routing. You are NOT answering or executing "
+      + "the job; you are only classifying how hard it is. Apply this rubric:\n"
+      + RUBRIC
+      + "\nYour entire reply must be exactly one word: heavy or light. Any other answer is wrong.",
+    prompt:
+      `New job (classify this; do not answer it):\n${input.prompt}\n\n`
+      + "Could the bigger, more powerful model do this job meaningfully better? "
+      + "Reply with exactly one word: heavy or light.",
+    context: `Recent conversation (context):\n${input.context || "(none)"}`,
+    maxTokens: 512,
+    timeoutMs: input.timeoutMs,
+  });
   // The last occurrence wins: reasoning often mentions both words before concluding.
   const matches = [...text.matchAll(/\b(heavy|light)\b/gi)];
   const last = matches[matches.length - 1];
