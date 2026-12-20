@@ -65,6 +65,14 @@ This extension therefore writes the same two keys Pi itself would write — `def
 2. `maxContextLength` from `models.json`
 3. `262144`
 
+The output cap (`maxTokens`) is **not** the context window. It is capped at 65536 and always
+kept at least 4096 tokens below the window, because a request asks the server to reserve
+`input + maxTokens` tokens: registering `maxTokens === contextWindow` makes Pi request almost
+the whole window as output, so even a one-token under-estimate of the prompt fails the request
+with a server 400 (`maximum context length is …`). A capped output can only truncate a turn
+(and continue); a rejected request kills it. The same derivation is re-applied when
+`/select-model` sets a custom context length for the session.
+
 `/select-model` also offers a per-session custom context length. Note that this override is
 **session-only** — it is not written to disk, so use `/set-context-limit` to make it permanent.
 

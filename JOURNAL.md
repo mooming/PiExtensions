@@ -809,3 +809,30 @@ compactAskThreshold (default 0.6). classifier.ts gained a generic complete()
 reused by triage. Harness at 47 assertions (multi-handler dispatch fixed in the
 fake pi; live ctx.model getter modeled); tsc clean; live one-shot run generated
 a real 782-char handoff.
+
+## 2026-12-20 — model-selector: maxTokens decoupled from context window
+
+### Problem
+Server 400 on otherwise ordinary prompts: `maximum context length is 563200 … requested
+523467 output tokens and your prompt contains at least 39734 input tokens, for a total of
+at least 563201`. Arithmetic: 563200 − 523467 = 39733, i.e. Pi requested output equal to
+the whole window minus its (one-token-off) prompt estimate. Root cause was
+`registerProvider` in `model-selector/index.ts`, which registered
+`maxTokens: m.context_window` — the defect already flagged in the 2026-09-16 entry
+("zero output headroom") and deferred. Auto-router only exposed it: it routes to the
+563200-token heavy model, so the failure surfaced on heavy-tier runs. Triage/handoff
+requests (max_tokens 512/400) were never implicated.
+
+### Fix
+- `resolveMaxTokens(contextWindow)`: output cap = min(65536, contextWindow − 4096),
+  half the window when the window is ≤ 4096. Applied at registration and re-derived
+  when `/select-model` sets a custom context length (previously only `contextWindow`
+  was mutated, leaving the registered cap in place).
+- README documents the cap and why `maxTokens === contextWindow` is wrong.
+
+### Verification
+Stubbed-ExtensionAPI harness (Node type-stripping, stubbed `@earendil-works/pi-coding-agent`
+alias + stubbed `/v1/models` fetch) driving the real extension: window 563200 →
+maxTokens 65536; window 20000 → 15904; window 3000 → 1500; no `max_model_len` →
+window 262144, maxTokens 65536. All satisfy maxTokens < contextWindow.
+Live-server end-to-end not run: requires `/reload` in a running Pi session.

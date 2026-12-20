@@ -12,6 +12,21 @@ import {
 const DEFAULT_CONTEXT_WINDOW = 262144;
 
 /**
+ * Cap on the output tokens requested for one response. Deliberately far below the context
+ * window: `maxTokens` is a *request* size, so registering it equal to the context window
+ * makes Pi ask the server to reserve almost the whole window for output, and any
+ * under-estimate of the prompt (even one token) turns into a server 400 --
+ * "requested N output tokens and your prompt contains at least M input tokens, for a
+ * total of at least ...". A capped output is recoverable (the turn truncates and can
+ * continue); a rejected request kills the turn. 65536 matches the cap already used
+ * for the local model in models.json, and Pi's built-in models cap output at 32k-128k
+ * against windows of 200k-1M.
+ */
+const MAX_OUTPUT_TOKENS = 65536;
+/** Tokens kept in reserve so input + requested output can never reach the window. */
+const OUTPUT_HEADROOM_TOKENS = 4096;
+
+/**
  * Per-request timeout for model discovery.
  * Node's fetch silently ignores a `timeout` init property (only `signal` is honoured), so a
  * stalled endpoint would otherwise block startup forever -- Pi awaits the extension factory.
@@ -363,6 +378,18 @@ export default async function (pi: ExtensionAPI)
     return DEFAULT_CONTEXT_WINDOW;
   }
 
+  /**
+   * Output cap for a model with this context window: at most MAX_OUTPUT_TOKENS, and
+   * always at least OUTPUT_HEADROOM_TOKENS below the window, so a request can only
+   * overflow the server's limit when the prompt itself nearly fills the window.
+   */
+  function resolveMaxTokens(contextWindow: number): number {
+    if (!(contextWindow > 0)) return 1;
+    const headroomCapped = contextWindow - OUTPUT_HEADROOM_TOKENS;
+    if (headroomCapped <= 0) return Math.max(1, Math.floor(contextWindow / 2));
+    return Math.min(MAX_OUTPUT_TOKENS, headroomCapped);
+  }
+
   function isModelLoaded(status: any): boolean {
     return typeof status === 'string' ? status === 'loaded' : status?.value === 'loaded';
   }
@@ -397,7 +424,9 @@ export default async function (pi: ExtensionAPI)
             input: m.vision ? ["text", "image"] : ["text"],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             contextWindow: m.context_window,
-            maxTokens: m.context_window,
+            // Never the context window itself: see MAX_OUTPUT_TOKENS. The cap is what
+            // keeps input + requested output inside the server's limit.
+            maxTokens: resolveMaxTokens(m.context_window),
           })),
         });
 
@@ -632,8 +661,12 @@ export default async function (pi: ExtensionAPI)
             }
             const value = Number(input);
             if (!isNaN(value) && value > 0) {
-              // Override the model's contextWindow for this session only
+              // Override the model's contextWindow for this session only, and re-derive
+              // maxTokens from it: leaving the registered maxTokens in place would
+              // re-open the input + output > window failure when the custom window
+              // is smaller than the registered cap.
               active.contextWindow = value;
+              active.maxTokens = resolveMaxTokens(value);
             } else {
               ctx.ui.notify("Invalid number entered – using auto context length.", "error");
             }
