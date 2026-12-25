@@ -308,14 +308,16 @@ export default async function (pi: ExtensionAPI) {
 
       // No argument: interactive settings menu. Loops after each change so several
       // values can be edited in one command; a cancelled dialog (undefined) just
-      // returns to the menu, and ESC on the menu itself exits.
+      // returns to the menu, and ESC on the menu itself exits. Each label carries a
+      // one-line description so the meaning needs no guessing; matching stays on the
+      // label prefix, so the wording of the description never breaks dispatch.
       while (true) {
         const choice = await ctx.ui.select("Auto-compact settings", [
-          `Enabled: ${config.enabled ? "on" : "off"}`,
-          `Threshold: ${fmtTokens(config.thresholdTokens)}`,
-          `Min interval: ${config.minIntervalMinutes} min`,
-          `Routine: ${config.routineEnabled ? "on" : "off"}`,
-          "Show status",
+          `Enabled: ${config.enabled ? "on" : "off"} — master switch`,
+          `Threshold: ${fmtTokens(config.thresholdTokens)} — compact at this size`,
+          `Min interval: ${config.minIntervalMinutes} min — paces routine compaction`,
+          `Routine: ${config.routineEnabled ? "on" : "off"} — compact after completed runs`,
+          "Show status — usage, cooldown, warnings",
         ]);
         if (choice === undefined) return;
         if (choice.startsWith("Enabled:")) {
@@ -323,10 +325,20 @@ export default async function (pi: ExtensionAPI) {
             ctx.ui.notify(`Auto-compact ${config.enabled ? "enabled" : "disabled"}.`, "info");
           }
         } else if (choice.startsWith("Threshold:")) {
-          const value = await editWholeNumber(ctx, "New threshold in tokens", config.thresholdTokens, 1);
+          const value = await editWholeNumber(
+            ctx,
+            "New threshold in tokens (compact when the context reaches this)",
+            config.thresholdTokens,
+            1,
+          );
           if (value !== undefined) applyPatch({ thresholdTokens: value });
         } else if (choice.startsWith("Min interval:")) {
-          const value = await editWholeNumber(ctx, "New minimum interval in minutes", config.minIntervalMinutes, 0);
+          const value = await editWholeNumber(
+            ctx,
+            "New minimum interval in minutes (minimum gap between routine compactions)",
+            config.minIntervalMinutes,
+            0,
+          );
           if (value !== undefined) applyPatch({ minIntervalMinutes: value });
         } else if (choice.startsWith("Routine:")) {
           if (applyPatch({ routineEnabled: !config.routineEnabled })) {

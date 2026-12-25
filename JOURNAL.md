@@ -865,3 +865,19 @@ both ways; `/auto-compact on|off` unchanged; unknown config keys preserved; the 
 render reflects the in-session edits.
 Not covered: a real TUI session (the dialog rendering itself is Pi's, exercised every
 `/select-model` use) and print mode (menus are unusable there by design; documented).
+
+### Follow-up, same day — one-line descriptions in the menu labels
+The user could not tell what "Routine" does and asked for per-item explanations, short and
+concise (their wording). The installed `ExtensionUIDialogOptions` carries no per-item
+description field (`types.d.ts:41-51`), so the choice was label text, a Help item, or an
+explain-then-confirm step; the user chose labels.
+
+| Decision | Reason |
+| --- | --- |
+| One short clause appended to each label with an em dash (`Routine: on — compact after completed runs`) | The user's choice; the selector renders option strings as plain text lines with no truncation (`extension-selector.js:57-64`), so a clause of a few words renders whole. |
+| Dispatch still matches on the label prefix (`startsWith("Enabled:")`) | The description can be reworded later without breaking which branch runs. |
+| Edit prompts also name what the value does (`compact when the context reaches this`) | The prompt is the only text visible while typing; the title already carries the current value and minimum, so this completes it. |
+| Descriptions in English, matching the extension's existing notify texts | The extension's whole UI surface is English; mixing languages in one dialog reads worse than either alone. |
+
+Verification: tsc --strict 0 errors; harness grown to 20 checks, all passing — the two
+label-render assertions and the new prompt-wording assertion added.
