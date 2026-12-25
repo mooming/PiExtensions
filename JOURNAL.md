@@ -944,3 +944,10 @@ input cancels, no-UI fallback), auto-router 22/22 (new: setup stub opens the men
 Advanced item names file and keys, provider-prefixed model labels). README consistency
 grep clean: no stale `paces routine`, `"pinned": null`, slash-less setup mention, or
 `/router-setup` references in any living doc.
+
+## 2026-12-20 — /auto-route-setup stub removed entirely
+
+After live use the user asked for the redirect stub to go too: the menu is the only
+entry point now. Removed the stub registration, dropped the README table row and the
+"stub reopens the menu" sentence, and reverted the harness check to "fully removed"
+(21/21). tsc --strict: 0 errors.

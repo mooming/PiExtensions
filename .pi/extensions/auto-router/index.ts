@@ -887,12 +887,6 @@ export default function (pi: ExtensionAPI) {
     handler: autoRouteHandler,
   });
 
-  // The setup command was folded into the menu; a stub keeps old muscle memory working.
-  pi.registerCommand("auto-route-setup", {
-    description: "(removed) — opens the /auto-route settings menu",
-    handler: (args, ctx) => autoRouteHandler("", ctx),
-  });
-
   // -- Status -----------------------------------------------------------------
 
   pi.on("session_start", async (_event, ctx) => {

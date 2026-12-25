@@ -48,7 +48,6 @@ Sent verbatim in every triage request and in both tools' descriptions:
 | `/auto-route on` · `off` | Explicit enable/disable (persisted) |
 | `/auto-route heavy` · `light` | Pin every run to one tier — no triage request, no automatic switching, until `/auto-route auto` |
 | `/auto-route auto` | Remove the pin; back to automatic routing |
-| `/auto-route-setup` | Removed — a stub opens the `/auto-route` menu instead |
 
 The menu needs an interactive session; in print mode it does not open. It shows the
 current value on each line together with a one-line description, and loops after every
@@ -67,8 +66,8 @@ Show status — active model, tiers, last route
 `Enabled` shows `(auto)` while the config file carries no explicit value: the router is
 then on as soon as two or more models are registered. Toggling writes an explicit value.
 Saving a tier whose model equals the other tier warns that routing could never switch.
-`/auto-route-setup` was removed: model picking lives in the menu, and a stub reopens the
-menu so old muscle memory still works. The remaining knobs (`maxSwitchesPerRun`,
+`/auto-route-setup` was removed: model picking lives in the menu now. The remaining
+knobs (`maxSwitchesPerRun`,
 `childTimeoutMs`, `handoffOnSwitch`, `announceRouting`, `compactAskThreshold`) stay in the
 config file — the menu's `Advanced settings` item points there.
 
