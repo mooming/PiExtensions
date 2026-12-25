@@ -44,10 +44,27 @@ Sent verbatim in every triage request and in both tools' descriptions:
 
 | Command | Effect |
 | --- | --- |
-| `/auto-route-setup` | Pick the heavy-tier and light-tier models; persisted to `~/.pi/agent/auto-router.json` |
-| `/auto-route` | Toggle the router on/off (persisted) |
-| `/auto-route heavy` · `/auto-route light` | Pin every run to one tier — no triage request, no automatic switching, until `/auto-route auto` |
+| `/auto-route` | Settings menu — enable/disable, pick the heavy and light models, pin a tier; every change persists to `~/.pi/agent/auto-router.json` |
+| `/auto-route on` · `off` | Explicit enable/disable (persisted) |
+| `/auto-route heavy` · `light` | Pin every run to one tier — no triage request, no automatic switching, until `/auto-route auto` |
 | `/auto-route auto` | Remove the pin; back to automatic routing |
+
+The menu shows the current value on each line together with a one-line description, and
+loops after every change, so several values can be edited in one command. `ESC` exits, and
+cancelling a model pick leaves the setting untouched:
+
+```
+Enabled: on (auto) — route jobs between the two tiers
+Heavy model: anav96/glm-big — runs difficult jobs
+Light model: localhost/qwen-small — runs simple jobs
+Pin: automatic — pin one tier or leave automatic
+Show status — active model, tiers, last route
+```
+
+`Enabled` shows `(auto)` while the config file carries no explicit value: the router is
+then on as soon as two or more models are registered. Toggling writes an explicit value.
+Saving a tier whose model equals the other tier warns that routing could never switch.
+`(auto-route-setup)` was removed: model picking lives in the menu now.
 
 ## Tools
 
@@ -92,7 +109,7 @@ Sent verbatim in every triage request and in both tools' descriptions:
 
 ## Configuration file
 
-`~/.pi/agent/auto-router.json` (written by `/auto-route-setup` and `/auto-route`):
+`~/.pi/agent/auto-router.json` (written by the `/auto-route` menu and subcommands):
 
 ```json
 {

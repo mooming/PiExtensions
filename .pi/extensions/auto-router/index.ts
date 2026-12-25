@@ -649,7 +649,7 @@ export default function (pi: ExtensionAPI) {
       try {
         const tiers = await resolveTiers(ctx);
         if (!tiers) {
-          return { content: [{ type: "text", text: "auto-router is off or unconfigured, so delegation is unavailable. Ask the user to run /router-setup and enable it with /router." }], details: {} };
+          return { content: [{ type: "text", text: "auto-router is off or unconfigured, so delegation is unavailable. Ask the user to open /auto-route to configure it." }], details: {} };
         }
         const timeoutMs = Math.max(1000, Number(tiers.config.childTimeoutMs) || DEFAULT_CHILD_TIMEOUT_MS);
 
@@ -752,56 +752,120 @@ export default function (pi: ExtensionAPI) {
     return byLabel.get(chosen);
   }
 
-  pi.registerCommand("auto-route-setup", {
-    description: "Configure the auto-router: pick the heavy and light models",
-    handler: async (_args, ctx) => {
-      const heavy = await pickModel("HEAVY tier (difficult jobs)", ctx);
-      if (!heavy) return;
-      const light = await pickModel("LIGHT tier (simple jobs)", ctx);
-      if (!light) return;
-
-      const config = loadConfig();
-      config.heavy = { provider: heavy.provider, model: heavy.id };
-      config.light = { provider: light.provider, model: light.id };
-      const saveError = saveConfig(config);
-      if (saveError) ctx.ui.notify(saveError, "warning");
-
-      if (sameModel(heavy, light)) {
-        ctx.ui.notify(`Both tiers point at ${modelLabel(heavy)} — routing will never switch. Pick two different models.`, "warning");
-      }
-      ctx.ui.notify(`Router configured. Heavy: ${modelLabel(heavy)} · Light: ${modelLabel(light)}. Enable with /router.`, "info");
-      await updateStatus(ctx);
-    },
-  });
-
   pi.registerCommand("auto-route", {
-    description: "Toggle the auto-router on/off, or pin a tier: /auto-route, /auto-route heavy, /auto-route light, /auto-route auto",
+    description: "Open the router settings menu; quick toggles: /auto-route on|off, pin with /auto-route heavy|light|auto",
     handler: async (args, ctx) => {
-      const config = loadConfig();
-      if (!config.heavy || !config.light) {
-        ctx.ui.notify("Router is not configured yet; run /router-setup first.", "warning");
+      const arg = (args ?? "").trim().toLowerCase();
+
+      /** Save and report a failure; true when the file landed. */
+      const saveAndReport = (config: RouterConfig): boolean => {
+        const saveError = saveConfig(config);
+        if (saveError) ctx.ui.notify(saveError, "warning");
+        return !saveError;
+      };
+
+      /** Warn when both tiers end up on one model — routing could never switch. */
+      const warnSameModel = (config: RouterConfig): void => {
+        if (config.heavy && config.light
+          && config.heavy.provider === config.light.provider && config.heavy.model === config.light.model) {
+          ctx.ui.notify(`Both tiers point at ${config.heavy.provider}/${config.heavy.model} — routing will never switch. Pick two different models.`, "warning");
+        }
+      };
+
+      if (arg === "on" || arg === "off") {
+        const config = loadConfig();
+        config.enabled = arg === "on";
+        if (saveAndReport(config)) {
+          ctx.ui.notify(config.enabled
+            ? `auto-router on. Heavy: ${config.heavy ? `${config.heavy.provider}/${config.heavy.model}` : "unconfigured"} · Light: ${config.light ? `${config.light.provider}/${config.light.model}` : "unconfigured"}`
+            : "auto-router off; the active model stays until you change it.", "info");
+        }
+        await updateStatus(ctx, config);
         return;
       }
-      const arg = (args ?? "").trim().toLowerCase();
-      if (arg === "heavy" || arg === "light") {
-        config.pinned = arg;
-        const saveError = saveConfig(config);
-        if (saveError) ctx.ui.notify(saveError, "warning");
-        ctx.ui.notify(`Pinned to the ${arg} tier; every run uses ${arg === "heavy" ? `${config.heavy.provider}/${config.heavy.model}` : `${config.light.provider}/${config.light.model}`} until /router auto.`, "info");
-      } else if (arg === "auto") {
-        delete config.pinned;
-        const saveError = saveConfig(config);
-        if (saveError) ctx.ui.notify(saveError, "warning");
-        ctx.ui.notify("Pin removed; automatic routing by triage.", "info");
-      } else {
-        config.enabled = !(await effectiveEnabled(ctx, config));
-        const saveError = saveConfig(config);
-        if (saveError) ctx.ui.notify(saveError, "warning");
-        ctx.ui.notify(config.enabled
-          ? `auto-router on. Heavy: ${config.heavy.provider}/${config.heavy.model} · Light: ${config.light.provider}/${config.light.model}`
-          : "auto-router off; the active model stays until you change it.", "info");
+
+      if (arg === "heavy" || arg === "light" || arg === "auto") {
+        const config = loadConfig();
+        if (!config.heavy || !config.light) {
+          ctx.ui.notify("Router is not configured yet; open /auto-route and pick the heavy and light models.", "warning");
+          return;
+        }
+        if (arg === "auto") {
+          delete config.pinned;
+          if (saveAndReport(config)) ctx.ui.notify("Pin removed; automatic routing by triage.", "info");
+        } else {
+          config.pinned = arg;
+          if (saveAndReport(config)) {
+            const model = arg === "heavy" ? config.heavy : config.light;
+            ctx.ui.notify(`Pinned to the ${arg} tier; every run uses ${model!.provider}/${model!.model} until /auto-route auto.`, "info");
+          }
+        }
+        await updateStatus(ctx, config);
+        return;
       }
-      await updateStatus(ctx, config);
+
+      // No argument: interactive settings menu. Reloads the config each loop so the
+      // labels reflect the edit just made; a cancelled pick (undefined) changes
+      // nothing and returns to the menu; ESC on the menu itself exits.
+      const tierLabel = (ref?: ModelRef) => (ref ? `${ref.provider}/${ref.model}` : "unconfigured");
+      while (true) {
+        const config = loadConfig();
+        const enabled = await effectiveEnabled(ctx, config);
+        const choice = await ctx.ui.select("Auto-router settings", [
+          `Enabled: ${enabled ? "on" : "off"}${config.enabled === undefined ? " (auto)" : ""} — route jobs between the two tiers`,
+          `Heavy model: ${tierLabel(config.heavy)} — runs difficult jobs`,
+          `Light model: ${tierLabel(config.light)} — runs simple jobs`,
+          `Pin: ${config.pinned ?? "automatic"} — pin one tier or leave automatic`,
+          "Show status — active model, tiers, last route",
+        ]);
+        if (choice === undefined) return;
+        if (choice.startsWith("Enabled:")) {
+          config.enabled = !enabled;
+          if (saveAndReport(config)) {
+            ctx.ui.notify(`auto-router ${config.enabled ? "on" : "off"}.`, "info");
+            await updateStatus(ctx, config);
+          }
+        } else if (choice.startsWith("Heavy model:")) {
+          const heavy = await pickModel("HEAVY tier (difficult jobs)", ctx);
+          if (heavy) {
+            config.heavy = { provider: heavy.provider, model: heavy.id };
+            if (saveAndReport(config)) {
+              ctx.ui.notify(`Heavy tier set to ${modelLabel(heavy)}.`, "info");
+              warnSameModel(config);
+              await updateStatus(ctx, config);
+            }
+          }
+        } else if (choice.startsWith("Light model:")) {
+          const light = await pickModel("LIGHT tier (simple jobs)", ctx);
+          if (light) {
+            config.light = { provider: light.provider, model: light.id };
+            if (saveAndReport(config)) {
+              ctx.ui.notify(`Light tier set to ${modelLabel(light)}.`, "info");
+              warnSameModel(config);
+              await updateStatus(ctx, config);
+            }
+          }
+        } else if (choice.startsWith("Pin:")) {
+          const pin = await ctx.ui.select("Pin a tier", [
+            "automatic — triage decides each run",
+            "heavy — always the heavy model",
+            "light — always the light model",
+          ]);
+          if (pin?.startsWith("automatic")) {
+            delete config.pinned;
+            if (saveAndReport(config)) ctx.ui.notify("Pin removed; automatic routing by triage.", "info");
+          } else if (pin?.startsWith("heavy")) {
+            config.pinned = "heavy";
+            if (saveAndReport(config)) ctx.ui.notify(`Pinned to the heavy tier; every run uses ${tierLabel(config.heavy)} until /auto-route auto.`, "info");
+          } else if (pin?.startsWith("light")) {
+            config.pinned = "light";
+            if (saveAndReport(config)) ctx.ui.notify(`Pinned to the light tier; every run uses ${tierLabel(config.light)} until /auto-route auto.`, "info");
+          }
+          await updateStatus(ctx, config);
+        } else {
+          ctx.ui.notify(await statusText(ctx, config), "info");
+        }
+      }
     },
   });
 

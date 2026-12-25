@@ -881,3 +881,33 @@ explain-then-confirm step; the user chose labels.
 
 Verification: tsc --strict 0 errors; harness grown to 20 checks, all passing — the two
 label-render assertions and the new prompt-wording assertion added.
+
+## 2026-12-20 — auto-router: settings menu on bare `/auto-route`, `/auto-route-setup` removed
+
+### Goal
+The user asked for the same settings-menu treatment as auto-compact, and to remove
+`/auto-route-setup` ("setp" in their message was a typo for setup) by moving model picking
+into the menu.
+
+### Decision log
+| Decision | Reason |
+| --- | --- |
+| Menu reloads the config each loop iteration | Every other command in this extension calls `loadConfig()` per use; reloading keeps the labels honest without caching a second config copy in the handler. |
+| `Enabled` label shows `(auto)` while the field is absent | That is a real state (on when 2+ models registered); toggling writes the explicit opposite of the effective state, so the toggle always does what the label implies. |
+| Model picking reuses `pickModel` (provider select, then model select) | Unchanged from the removed setup command; the capability tags in the labels (`[thinking]`, `ctx:…`) are what the harness had to match. |
+| Same-model warning moved into the menu picks | The setup command warned after saving both tiers; per-pick warning catches the conflict the moment it is created. |
+| `on`/`off` subcommands added; bare command no longer toggles | Mirrors auto-compact: menu is the interactive path, subcommands are the quick path. |
+| Stale `/router-setup` and `/router` references fixed in passing | They pointed at commands that never existed under those names (grep found the delegate tool text, the pin message, and the unconfigured guard). The guard's bare-command branch is gone: an unconfigured router now opens the menu, which is the fix path. |
+| Root README lines for auto-compact and auto-router updated | The auto-compact line still claimed the bare command toggles — a stale statement left over from the previous task. |
+
+### Verification
+Type check: `tsc 5.9 --strict --allowImportingTsExtensions` against the installed Pi
+`.d.ts` (typebox and pi-ai symlinked from Pi's own `node_modules`) — 0 errors.
+Harness (Node native type-stripping, stubbed `ExtensionAPI`/`ctx.ui`, throwaway
+`PI_CODING_AGENT_DIR`), 20/20: setup command gone; menu labels with an unconfigured router;
+bare ESC writes no config; heavy and light picks persist with capability-tagged labels;
+same-model pick warns; enabled toggle writes an explicit value and drops `(auto)`; pin
+submenu sets and clears `pinned`; status item notifies the real status text; all five
+subcommands persist as before; a cancelled provider pick changes nothing.
+Not covered: a live TUI session (rendering is Pi's own selector component, exercised by
+`/select-model` daily).
