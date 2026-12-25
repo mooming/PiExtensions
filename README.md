@@ -13,6 +13,7 @@ A collection of useful extensions for **Pi Coding Agent** – small, friendly ad
   - `auto-continue`: Detects when the agent halts with **"Response was truncated before completion."** and automatically submits a continuation prompt on your behalf, so a cut‑off response resumes and finishes without you having to type “continue”. [Docs](.pi/extensions/auto-continue/README.md).
   - `auto-compact`: Keeps the session context lean by compacting automatically — as soon as usage reaches a configurable token threshold (e.g. 400k, which bypasses the cooldown unless the last compaction failed or was cancelled), and after completed runs of substantial size (≥ 96k tokens) once a cooldown has elapsed. Never interrupts a run; `/auto-compact` opens a settings menu (toggle, threshold, interval, routine). [Docs](.pi/extensions/auto-compact/README.md).
   - `auto-router`: Routes each job to the right model automatically — the active model triages every prompt (heavy or light, with a recent-conversation extract for context), capability overrides (images, context size) win over the triage answer, and the session switches via `setModel`. Mid-run, the model can call `request-route` when a job outgrows it; the `delegate` tool runs subagents in child `pi` processes pinned to the routed model, with failover to the other tier. Configure with the `/auto-route` settings menu (enable/disable, pick tiers, pin). [Docs](.pi/extensions/auto-router/README.md).
+  - `unload-model`: Frees provider-side memory by unloading models that are no longer needed. `/unload-model` lists the providers from your `models.json`, asks the chosen provider which models are loaded, and sends a `POST /models/unload` request for the one you pick. [Docs](.pi/extensions/unload-model/README.md).
 
 ## How `model‑selector` works (in plain language)
 1. **Read your configuration** – it looks for `~/.pi/agent/models.json` (or a `models.json` in the project root) and parses the JSON.
@@ -61,7 +62,7 @@ Copy the extension folder into one of the following locations so Pi can discover
 - `.pi/extensions/` – local to this repository (good for development)
 - `~/.pi/agent/extensions/` – global location for all of your Pi projects
 
-Once placed, restart Pi and you’ll see the new `/select‑model` command ready to use!
+Once placed, restart Pi and the extension’s commands will be available!
 
 ---
 
