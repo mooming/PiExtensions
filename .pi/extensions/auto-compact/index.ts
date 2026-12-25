@@ -123,7 +123,8 @@ function cooldownMinutesRemaining(lastCompactAt: number, minIntervalMinutes: num
 
 /**
  * Parse a whole-number setting from user input, re-asking until valid or cancelled.
- * Returns undefined when the user cancelled (nothing to change).
+ * Empty input counts as cancelled — `Number("")` is 0, which would otherwise silently
+ * save 0 (e.g. disabling the min-interval rate limit). Returns undefined when cancelled.
  */
 async function editWholeNumber(
   ctx: ExtensionContext,
@@ -133,7 +134,7 @@ async function editWholeNumber(
 ): Promise<number | undefined> {
   while (true) {
     const raw = await ctx.ui.input(`${title} (current: ${current.toLocaleString("en-US")}, minimum: ${min})`);
-    if (raw === undefined) return undefined;
+    if (raw === undefined || raw.trim() === "") return undefined;
     const value = Number(raw.trim());
     if (!Number.isInteger(value) || value < min) {
       ctx.ui.notify(`Auto-compact: "${raw.trim()}" is not a whole number ≥ ${min}.`, "warning");
@@ -306,21 +307,31 @@ export default async function (pi: ExtensionAPI) {
         );
       };
 
-      // No argument: interactive settings menu. Loops after each change so several
-      // values can be edited in one command; a cancelled dialog (undefined) just
-      // returns to the menu, and ESC on the menu itself exits. Each label carries a
-      // one-line description so the meaning needs no guessing; matching stays on the
-      // label prefix, so the wording of the description never breaks dispatch.
+      // No argument: interactive settings menu. Reloads the config each loop so the
+      // labels reflect the file as it is now (edits made elsewhere while the menu is
+      // open are never clobbered); a cancelled dialog (undefined) just returns to the
+      // menu, and ESC on the menu itself exits. Each label carries a one-line
+      // description so the meaning needs no guessing; matching stays on the label
+      // prefix, so the wording of the description never breaks dispatch. The status
+      // item is matched exactly, so a reworded label can never silently fall into it.
+      const STATUS_ITEM = "Show status — usage, cooldown, warnings";
+      if (!ctx.hasUI) {
+        ctx.ui.notify("The settings menu needs an interactive session; use /auto-compact on|off or edit ~/.pi/agent/auto-compact.json.", "info");
+        return;
+      }
       while (true) {
+        config = readConfig();
         const choice = await ctx.ui.select("Auto-compact settings", [
           `Enabled: ${config.enabled ? "on" : "off"} — master switch`,
           `Threshold: ${fmtTokens(config.thresholdTokens)} — compact at this size`,
-          `Min interval: ${config.minIntervalMinutes} min — paces routine compaction`,
+          `Min interval: ${config.minIntervalMinutes} min — cooldown between compactions`,
           `Routine: ${config.routineEnabled ? "on" : "off"} — compact after completed runs`,
-          "Show status — usage, cooldown, warnings",
+          STATUS_ITEM,
         ]);
         if (choice === undefined) return;
-        if (choice.startsWith("Enabled:")) {
+        if (choice === STATUS_ITEM) {
+          showStatus();
+        } else if (choice.startsWith("Enabled:")) {
           if (applyPatch({ enabled: !config.enabled })) {
             ctx.ui.notify(`Auto-compact ${config.enabled ? "enabled" : "disabled"}.`, "info");
           }
@@ -347,8 +358,6 @@ export default async function (pi: ExtensionAPI) {
               "info",
             );
           }
-        } else {
-          showStatus();
         }
       }
     },

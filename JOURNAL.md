@@ -911,3 +911,36 @@ submenu sets and clears `pinned`; status item notifies the real status text; all
 subcommands persist as before; a cancelled provider pick changes nothing.
 Not covered: a live TUI session (rendering is Pi's own selector component, exercised by
 `/select-model` daily).
+
+## 2026-12-20 — four-role review of the settings-menu change set, fixes applied
+
+### Review run
+The panel ran as four independent agents over `a71a206..HEAD` (auto-compact menu, label
+descriptions, auto-router menu). Goal Inspector: all confirmed goals delivered, no scope
+creep. Architect: structurally sound, the extractions reduced duplication. Validator:
+re-ran tsc (0 errors) and both harnesses (20/20 each); no defects. Joker: seven user-side
+suggestions. The user then asked to re-examine every finding and fix the sound ones.
+
+### Findings re-examined, then fixed
+| Finding | Re-examination | Action |
+| --- | --- | --- |
+| Validator: empty input writes 0 — `Number("")` is 0, so an empty Min-interval edit silently disabled rate limiting | Verified in node: `Number("") === 0`, and 0 passes the `min: 0` gate | `editWholeNumber` now treats empty input as cancelled. |
+| Validator/Joker: no-UI mode silent no-op — print mode's no-op UI context resolves `select` to `undefined` (verified in `runner.js:134`), so the menu exits with zero feedback | Confirmed against Pi source | Both menus guard on `ctx.hasUI` and fall back to a notify pointing at the subcommands/config file. |
+| Joker: ESC not discoverable | Pi's selector footer already renders the configured cancel key hint (`extension-selector.js:42-46`); the dialog self-documents | Not needed; rejected. |
+| Joker: advanced auto-router knobs undiscoverable | Real: five config fields appear nowhere in the menu | Menu gained a non-editing `Advanced settings` item that names the file and the option keys. |
+| Joker: "paces routine compaction" uses jargon before its definition | Real, and the wording also blurred behavior (the threshold trigger bypasses the cooldown) | Reworded to "cooldown between compactions", which matches the status line's own vocabulary. |
+| Joker: `/auto-route-setup` muscle memory broken | Real one-time confusion | A redirect stub now opens the `/auto-route` menu. |
+| Joker: auto-compact menu could clobber external config edits | Real asymmetry: auto-router reloads per loop, auto-compact did not | auto-compact now reloads the config each menu redraw too. |
+| Architect: reworded label silently falls into the `else` = status branch | Real fragility | `Show status` matched exactly against a named constant in both menus; unknown labels now do nothing instead of showing status. |
+| Goal Inspector: README typo `(auto-route-setup)` missing the slash | Cosmetic | Fixed, and the sentence now describes the stub. |
+| Goal Inspector: config example showed `"pinned": null` but the code deletes the key | Real mismatch | Example updated; prose states the key is removed, never null. |
+| Validator: `pickModel` labels lack the provider, so same-id models from two providers collide in `byLabel` | Realistic edge | Label now `provider/id tags`. |
+| Joker: "400k"-style input rejected | Agreed with Joker's "later" | Not fixed; the prompt states the whole-number requirement. |
+| Architect: `updateStatus` called on unchanged state in two spots | Harmless no-ops; consolidating would churn `switchTo`'s contract | Left as-is, recorded here. |
+
+### Verification
+tsc --strict: 0 errors for both extensions. Harnesses: auto-compact 23/23 (new: empty
+input cancels, no-UI fallback), auto-router 22/22 (new: setup stub opens the menu,
+Advanced item names file and keys, provider-prefixed model labels). README consistency
+grep clean: no stale `paces routine`, `"pinned": null`, slash-less setup mention, or
+`/router-setup` references in any living doc.

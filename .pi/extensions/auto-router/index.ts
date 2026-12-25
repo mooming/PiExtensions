@@ -744,7 +744,9 @@ export default function (pi: ExtensionAPI) {
     const label = (m: ChatModel) => {
       const known = caps[m.provider]?.[m.id] ?? {};
       const tags = [known.vision ? "[vision]" : "", m.reasoning ? "[thinking]" : "", `ctx:${m.contextWindow}`].filter(Boolean).join(" ");
-      return `${m.id} ${tags}`;
+      // The provider is part of the label: two providers can ship the same model id,
+      // and byLabel is keyed on this string — without it one would be unpickable.
+      return `${m.provider}/${m.id} ${tags}`;
     };
     const byLabel = new Map(candidates.map((m) => [label(m), m]));
     const chosen = await ctx.ui.select(`${title} — model`, [...byLabel.keys()]);
@@ -752,9 +754,7 @@ export default function (pi: ExtensionAPI) {
     return byLabel.get(chosen);
   }
 
-  pi.registerCommand("auto-route", {
-    description: "Open the router settings menu; quick toggles: /auto-route on|off, pin with /auto-route heavy|light|auto",
-    handler: async (args, ctx) => {
+  const autoRouteHandler = async (args: string | undefined, ctx: ExtensionCommandContext) => {
       const arg = (args ?? "").trim().toLowerCase();
 
       /** Save and report a failure; true when the file landed. */
@@ -805,9 +805,17 @@ export default function (pi: ExtensionAPI) {
       }
 
       // No argument: interactive settings menu. Reloads the config each loop so the
-      // labels reflect the edit just made; a cancelled pick (undefined) changes
-      // nothing and returns to the menu; ESC on the menu itself exits.
+      // labels reflect the file as it is now; a cancelled pick (undefined) changes
+      // nothing and returns to the menu; ESC on the menu itself exits. Matching stays
+      // on the label prefix, so the wording of the description never breaks dispatch;
+      // the status item is matched exactly, so a reworded label can never silently
+      // fall into it.
       const tierLabel = (ref?: ModelRef) => (ref ? `${ref.provider}/${ref.model}` : "unconfigured");
+      const STATUS_ITEM = "Show status — active model, tiers, last route";
+      if (!ctx.hasUI) {
+        ctx.ui.notify("The settings menu needs an interactive session; edit ~/.pi/agent/auto-router.json or use /auto-route on|off|heavy|light|auto.", "info");
+        return;
+      }
       while (true) {
         const config = loadConfig();
         const enabled = await effectiveEnabled(ctx, config);
@@ -816,10 +824,13 @@ export default function (pi: ExtensionAPI) {
           `Heavy model: ${tierLabel(config.heavy)} — runs difficult jobs`,
           `Light model: ${tierLabel(config.light)} — runs simple jobs`,
           `Pin: ${config.pinned ?? "automatic"} — pin one tier or leave automatic`,
-          "Show status — active model, tiers, last route",
+          "Advanced settings — edit ~/.pi/agent/auto-router.json (see README)",
+          STATUS_ITEM,
         ]);
         if (choice === undefined) return;
-        if (choice.startsWith("Enabled:")) {
+        if (choice === STATUS_ITEM) {
+          ctx.ui.notify(await statusText(ctx, config), "info");
+        } else if (choice.startsWith("Enabled:")) {
           config.enabled = !enabled;
           if (saveAndReport(config)) {
             ctx.ui.notify(`auto-router ${config.enabled ? "on" : "off"}.`, "info");
@@ -862,11 +873,24 @@ export default function (pi: ExtensionAPI) {
             if (saveAndReport(config)) ctx.ui.notify(`Pinned to the light tier; every run uses ${tierLabel(config.light)} until /auto-route auto.`, "info");
           }
           await updateStatus(ctx, config);
-        } else {
-          ctx.ui.notify(await statusText(ctx, config), "info");
+        } else if (choice.startsWith("Advanced settings")) {
+          ctx.ui.notify(
+            `Advanced options (maxSwitchesPerRun, childTimeoutMs, handoffOnSwitch, announceRouting, compactAskThreshold) live in ${configPath()} — see the extension README.`,
+            "info",
+          );
         }
       }
-    },
+  };
+
+  pi.registerCommand("auto-route", {
+    description: "Open the router settings menu; quick toggles: /auto-route on|off, pin with /auto-route heavy|light|auto",
+    handler: autoRouteHandler,
+  });
+
+  // The setup command was folded into the menu; a stub keeps old muscle memory working.
+  pi.registerCommand("auto-route-setup", {
+    description: "(removed) — opens the /auto-route settings menu",
+    handler: (args, ctx) => autoRouteHandler("", ctx),
   });
 
   // -- Status -----------------------------------------------------------------

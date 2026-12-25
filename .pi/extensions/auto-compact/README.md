@@ -73,7 +73,7 @@ the value untouched:
 ```
 Enabled: on — master switch
 Threshold: 400,000 tokens — compact at this size
-Min interval: 10 min — paces routine compaction
+Min interval: 10 min — cooldown between compactions
 Routine: on — compact after completed runs
 Show status — usage, cooldown, warnings
 ```
@@ -88,9 +88,10 @@ Show status — usage, cooldown, warnings
 
 Numeric edits are validated: anything that is not a whole number at or above the minimum
 is rejected with a warning and re-asked; the prompt names what the value does, the current
-value, and the minimum. Every menu change is written to the config file immediately
-(unknown keys preserved; an unreadable previous file is backed up to
-`auto-compact.json.bak` and rewritten).
+value, and the minimum; empty input cancels the edit. Every menu change is written to the
+config file immediately (unknown keys preserved; an unreadable previous file is backed up
+to `auto-compact.json.bak` and rewritten). The menu re-reads the config file each time it
+redraws, so edits made outside the session while the menu is open are shown, not clobbered.
 
 The status (menu item `Show status`) shows the routine minimum (`routine ≥ 96,000 tokens`, or `routine: off`) so a
 small session that never compacts is self-explanatory. It also warns when

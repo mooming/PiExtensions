@@ -48,23 +48,29 @@ Sent verbatim in every triage request and in both tools' descriptions:
 | `/auto-route on` · `off` | Explicit enable/disable (persisted) |
 | `/auto-route heavy` · `light` | Pin every run to one tier — no triage request, no automatic switching, until `/auto-route auto` |
 | `/auto-route auto` | Remove the pin; back to automatic routing |
+| `/auto-route-setup` | Removed — a stub opens the `/auto-route` menu instead |
 
-The menu shows the current value on each line together with a one-line description, and
-loops after every change, so several values can be edited in one command. `ESC` exits, and
-cancelling a model pick leaves the setting untouched:
+The menu needs an interactive session; in print mode it does not open. It shows the
+current value on each line together with a one-line description, and loops after every
+change, so several values can be edited in one command. `ESC` exits, and cancelling a
+model pick leaves the setting untouched:
 
 ```
 Enabled: on (auto) — route jobs between the two tiers
 Heavy model: anav96/glm-big — runs difficult jobs
 Light model: localhost/qwen-small — runs simple jobs
 Pin: automatic — pin one tier or leave automatic
+Advanced settings — edit ~/.pi/agent/auto-router.json (see README)
 Show status — active model, tiers, last route
 ```
 
 `Enabled` shows `(auto)` while the config file carries no explicit value: the router is
 then on as soon as two or more models are registered. Toggling writes an explicit value.
 Saving a tier whose model equals the other tier warns that routing could never switch.
-`(auto-route-setup)` was removed: model picking lives in the menu now.
+`/auto-route-setup` was removed: model picking lives in the menu, and a stub reopens the
+menu so old muscle memory still works. The remaining knobs (`maxSwitchesPerRun`,
+`childTimeoutMs`, `handoffOnSwitch`, `announceRouting`, `compactAskThreshold`) stay in the
+config file — the menu's `Advanced settings` item points there.
 
 ## Tools
 
@@ -117,7 +123,6 @@ Saving a tier whose model equals the other tier warns that routing could never s
   "heavy": { "provider": "anav96", "model": "glm-big" },
   "light": { "provider": "localhost", "model": "qwen-small" },
   "maxSwitchesPerRun": 4,
-  "pinned": null,
   "childTimeoutMs": 600000
 }
 ```
@@ -125,7 +130,7 @@ Saving a tier whose model equals the other tier warns that routing could never s
 `enabled` is optional: when absent, the router is **on by default as soon as two or
 more models are registered**, and off with fewer. An explicit `true` or `false`
 always wins. `pinned` is written by `/auto-route heavy` / `/auto-route light` and
-cleared by `/auto-route auto`.
+cleared by `/auto-route auto` (the key is removed, never set to null).
 
 Further options:
 
