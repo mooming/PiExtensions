@@ -121,6 +121,28 @@ function cooldownMinutesRemaining(lastCompactAt: number, minIntervalMinutes: num
   return remainingMs > 0 ? Math.ceil(remainingMs / 60_000) : 0;
 }
 
+/**
+ * Parse a whole-number setting from user input, re-asking until valid or cancelled.
+ * Returns undefined when the user cancelled (nothing to change).
+ */
+async function editWholeNumber(
+  ctx: ExtensionContext,
+  title: string,
+  current: number,
+  min: number,
+): Promise<number | undefined> {
+  while (true) {
+    const raw = await ctx.ui.input(`${title} (current: ${current.toLocaleString("en-US")}, minimum: ${min})`);
+    if (raw === undefined) return undefined;
+    const value = Number(raw.trim());
+    if (!Number.isInteger(value) || value < min) {
+      ctx.ui.notify(`Auto-compact: "${raw.trim()}" is not a whole number ≥ ${min}.`, "warning");
+      continue;
+    }
+    return value;
+  }
+}
+
 export default async function (pi: ExtensionAPI) {
   let config = readConfig();
   /** When the last compaction of any source finished; 0 = none this session. */
@@ -217,62 +239,106 @@ export default async function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("auto-compact", {
-    description: "Show auto-compact status; toggle with 'on' or 'off'",
+    description: "Open the settings menu; toggle quickly with 'on' or 'off'",
     handler: async (args, ctx) => {
       const arg = args?.trim().toLowerCase();
-      if (arg === "on" || arg === "off") {
-        const enabled = arg === "on";
+
+      /** Persist a patch, keep the in-session config in step, and report the result. */
+      const applyPatch = (patch: Partial<AutoCompactConfig>): boolean => {
         // Write first: only after the file write succeeded does the in-session config
         // change, so a failed write never leaves the session and the file divergent.
         let parseError: string | null;
         try {
-          parseError = updateConfig({ enabled });
+          parseError = updateConfig(patch);
         } catch (error) {
           ctx.ui.notify(
             `Auto-compact: could not save config — ${error instanceof Error ? error.message : String(error)}`,
             "warning",
           );
-          return;
+          return false;
         }
-        config = { ...config, enabled };
+        config = { ...config, ...patch };
         if (parseError) {
           ctx.ui.notify(
             `Auto-compact: config file was unreadable (${parseError}) — rewritten from defaults with this change (old file kept as auto-compact.json.bak).`,
             "warning",
           );
         }
-        ctx.ui.notify(`Auto-compact ${enabled ? "enabled" : "disabled"}.`, "info");
+        return true;
+      };
+
+      if (arg === "on" || arg === "off") {
+        const enabled = arg === "on";
+        if (applyPatch({ enabled })) {
+          ctx.ui.notify(`Auto-compact ${enabled ? "enabled" : "disabled"}.`, "info");
+        }
         return;
       }
 
-      const usage = ctx.getContextUsage();
-      const state = config.enabled ? "enabled" : "DISABLED";
-      const status =
-        usage && usage.tokens !== null
-          ? `${fmtTokens(usage.tokens)} in context · threshold ${fmtTokens(config.thresholdTokens)}`
-          : `threshold ${fmtTokens(config.thresholdTokens)} · usage unknown`;
-      const routineText = config.routineEnabled
-        ? `routine ≥ ${fmtTokens(ROUTINE_MIN_TOKENS)}`
-        : "routine: off";
-      const cooldown = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes);
-      const cooldownText = cooldown > 0 ? `cooldown: ${cooldown} min remaining` : "cooldown: ready";
-      const backoffText =
-        config.enabled && lastCompactBlockReason
-          ? cooldown > 0
-            ? `threshold: backed off while the cooldown runs (last compaction ${lastCompactBlockReason})`
-            : `threshold: will retry once tokens reach the threshold (last compaction ${lastCompactBlockReason})`
-          : undefined;
-      const windowWarning =
-        usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow
-          ? `⚠️ threshold exceeds the ${fmtTokens(usage.contextWindow)} context window — it will never trigger`
-          : undefined;
+      const showStatus = () => {
+        const usage = ctx.getContextUsage();
+        const state = config.enabled ? "enabled" : "DISABLED";
+        const status =
+          usage && usage.tokens !== null
+            ? `${fmtTokens(usage.tokens)} in context · threshold ${fmtTokens(config.thresholdTokens)}`
+            : `threshold ${fmtTokens(config.thresholdTokens)} · usage unknown`;
+        const routineText = config.routineEnabled
+          ? `routine ≥ ${fmtTokens(ROUTINE_MIN_TOKENS)}`
+          : "routine: off";
+        const cooldown = cooldownMinutesRemaining(lastCompactAt, config.minIntervalMinutes);
+        const cooldownText = cooldown > 0 ? `cooldown: ${cooldown} min remaining` : "cooldown: ready";
+        const backoffText =
+          config.enabled && lastCompactBlockReason
+            ? cooldown > 0
+              ? `threshold: backed off while the cooldown runs (last compaction ${lastCompactBlockReason})`
+              : `threshold: will retry once tokens reach the threshold (last compaction ${lastCompactBlockReason})`
+            : undefined;
+        const windowWarning =
+          usage && usage.contextWindow > 0 && config.thresholdTokens > usage.contextWindow
+            ? `⚠️ threshold exceeds the ${fmtTokens(usage.contextWindow)} context window — it will never trigger`
+            : undefined;
 
-      ctx.ui.notify(
-        [`Auto-compact: ${state} — ${status}`, routineText, cooldownText, backoffText, windowWarning]
-          .filter((line) => line !== undefined)
-          .join("\n"),
-        config.enabled ? "info" : "warning",
-      );
+        ctx.ui.notify(
+          [`Auto-compact: ${state} — ${status}`, routineText, cooldownText, backoffText, windowWarning]
+            .filter((line) => line !== undefined)
+            .join("\n"),
+          config.enabled ? "info" : "warning",
+        );
+      };
+
+      // No argument: interactive settings menu. Loops after each change so several
+      // values can be edited in one command; a cancelled dialog (undefined) just
+      // returns to the menu, and ESC on the menu itself exits.
+      while (true) {
+        const choice = await ctx.ui.select("Auto-compact settings", [
+          `Enabled: ${config.enabled ? "on" : "off"}`,
+          `Threshold: ${fmtTokens(config.thresholdTokens)}`,
+          `Min interval: ${config.minIntervalMinutes} min`,
+          `Routine: ${config.routineEnabled ? "on" : "off"}`,
+          "Show status",
+        ]);
+        if (choice === undefined) return;
+        if (choice.startsWith("Enabled:")) {
+          if (applyPatch({ enabled: !config.enabled })) {
+            ctx.ui.notify(`Auto-compact ${config.enabled ? "enabled" : "disabled"}.`, "info");
+          }
+        } else if (choice.startsWith("Threshold:")) {
+          const value = await editWholeNumber(ctx, "New threshold in tokens", config.thresholdTokens, 1);
+          if (value !== undefined) applyPatch({ thresholdTokens: value });
+        } else if (choice.startsWith("Min interval:")) {
+          const value = await editWholeNumber(ctx, "New minimum interval in minutes", config.minIntervalMinutes, 0);
+          if (value !== undefined) applyPatch({ minIntervalMinutes: value });
+        } else if (choice.startsWith("Routine:")) {
+          if (applyPatch({ routineEnabled: !config.routineEnabled })) {
+            ctx.ui.notify(
+              `Routine compaction ${config.routineEnabled ? "enabled" : "disabled"} — ${config.routineEnabled ? "threshold guard plus cleanup after completed runs" : "threshold guard only"}.`,
+              "info",
+            );
+          }
+        } else {
+          showStatus();
+        }
+      }
     },
   });
 }

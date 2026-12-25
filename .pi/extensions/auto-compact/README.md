@@ -60,12 +60,29 @@ falls back independently):
 ## Command
 
 ```
-/auto-compact          status: enabled?, usage vs threshold, routine minimum, cooldown, backoff, window warning
+/auto-compact          settings menu — toggle on/off and edit parameters interactively
 /auto-compact on       enable and persist
 /auto-compact off      disable and persist
 ```
 
-The status shows the routine minimum (`routine ≥ 96,000 tokens`, or `routine: off`) so a
+The menu (interactive sessions; in print mode it simply does not open) shows the current
+value on each line and loops after every change, so several values can be edited in one
+command. `ESC` exits, and cancelling an edit leaves the value untouched:
+
+| Menu item | Action |
+| --- | --- |
+| `Enabled: on` | toggles the master switch, same as `/auto-compact on\|off` |
+| `Threshold: … tokens` | prompts for a new whole number ≥ 1 |
+| `Min interval: … min` | prompts for a new whole number ≥ 0 (`0` disables rate limiting) |
+| `Routine: on` | toggles the routine trigger |
+| `Show status` | the status line described below, then back to the menu |
+
+Numeric edits are validated: anything that is not a whole number at or above the minimum
+is rejected with a warning and re-asked. Every menu change is written to the config file
+immediately (unknown keys preserved; an unreadable previous file is backed up to
+`auto-compact.json.bak` and rewritten).
+
+The status (menu item `Show status`) shows the routine minimum (`routine ≥ 96,000 tokens`, or `routine: off`) so a
 small session that never compacts is self-explanatory. It also warns when
 `thresholdTokens` exceeds the current model's context window — in that case the threshold
 can never trigger and only the routine trigger fires.

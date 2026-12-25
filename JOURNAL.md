@@ -836,3 +836,32 @@ alias + stubbed `/v1/models` fetch) driving the real extension: window 563200 �
 maxTokens 65536; window 20000 → 15904; window 3000 → 1500; no `max_model_len` →
 window 262144, maxTokens 65536. All satisfy maxTokens < contextWindow.
 Live-server end-to-end not run: requires `/reload` in a running Pi session.
+
+## 2026-12-20 — auto-compact: settings menu on bare `/auto-compact`
+
+### Goal
+The user asked for `/auto-compact` (no argument) to open a settings dialog where on/off and
+the parameters can be changed interactively, and chose the simple menu style over a custom
+form component.
+
+### Decision log
+| Decision | Reason |
+| --- | --- |
+| `ctx.ui.select` / `ctx.ui.input` composition, not a `ctx.ui.custom` overlay component | The user's choice. Three public dialog primitives already cover every field; a custom overlay would re-implement rendering for no extra capability. |
+| Menu item labels carry the current value (`Enabled: on`, `Threshold: 400,000 tokens`) | The label is the read-back: after each change the loop redraws the menu, so the user sees the edit land without a separate status step. |
+| Menu loops after every change; `ESC` on the menu exits, cancelling an edit returns to it | Several values in one command; a cancelled edit must never half-apply, which falls out of "undefined → no patch". |
+| Numeric edits validated as whole numbers (`thresholdTokens` ≥ 1, `minIntervalMinutes` ≥ 0) | Same bounds the per-field config validator already enforces (`readConfig`), so the file can never hold a value the loader would silently discard. |
+| Status demoted from "bare command output" to a menu item (`Show status`) | The bare command now opens the menu per the user's request; the status text itself is unchanged, only reachable through the menu too. |
+| Shared `applyPatch` for on/off, toggles and edits | The old inline write-then-assign sequence existed once per branch; extracting it keeps the write-first ordering (file succeeds before in-session config changes) in one place. |
+| `editWholeNumber` prompts with the current value and minimum in the title | Pi's input component discards the placeholder (verified 2026-09-24), so the title is the only place the user can see what to type. |
+
+### Verification
+Type check: `tsc 5.9 --strict` against the installed Pi `.d.ts` — 0 errors.
+Harness (Node native type-stripping, stubbed `ExtensionAPI`/`ctx.ui`, throwaway `HOME` so
+the config file is isolated), 19/19: menu labels carry current values; Enabled toggle
+writes the file and notifies both ways; threshold edit valid, invalid-re-ask (3 warnings
+then save), and cancelled-unchanged; min interval accepts 0, rejects −1; routine toggle
+both ways; `/auto-compact on|off` unchanged; unknown config keys preserved; the next menu
+render reflects the in-session edits.
+Not covered: a real TUI session (the dialog rendering itself is Pi's, exercised every
+`/select-model` use) and print mode (menus are unusable there by design; documented).
